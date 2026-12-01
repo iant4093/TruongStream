@@ -1,6 +1,5 @@
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
-import { relaunch } from '@tauri-apps/plugin-process';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 
 export interface AvailableUpdate {
@@ -75,5 +74,5 @@ export async function installUpdate(
     else if (event.event === 'Progress') downloaded += event.data.chunkLength;
     onProgress(downloaded, total);
   });
-  await relaunch();
+  await invoke('restart_app_after_update');
 }

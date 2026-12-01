@@ -38,6 +38,7 @@
     "allow-set-hdmi-input",
     "allow-activate-camera-extension",
     "allow-update-feed-status",
-    "allow-runtime-shutdown-for-update"
+    "allow-runtime-shutdown-for-update",
+    "allow-restart-app-after-update"
   ]
 }

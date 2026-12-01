@@ -16,6 +16,7 @@ const APP_COMMANDS: &[&str] = &[
     "activate_camera_extension",
     "update_feed_status",
     "runtime_shutdown_for_update",
+    "restart_app_after_update",
 ];
 
 fn attributes() -> tauri_build::Attributes {

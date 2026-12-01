@@ -747,6 +747,71 @@ fn spawn_mjpeg_server(state: Arc<AppState>) {
     });
 }
 
+/// Restarts TruongStream after installing an update without spawning a duplicate macOS Dock icon.
+#[tauri::command]
+fn restart_app_after_update(app: tauri::AppHandle) {
+    let state = app.state::<Arc<AppState>>();
+    state.shutdown_camera();
+    relaunch_after_update(&app);
+}
+
+fn relaunch_after_update(app: &tauri::AppHandle) -> ! {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(exe) = tauri::process::current_binary(&app.env()) {
+            if let Some(bundle_root) = macos_app_bundle_root(&exe) {
+                use std::os::unix::process::CommandExt;
+                use std::process::{Command, Stdio};
+
+                let pid = std::process::id().to_string();
+                let script = "pid=\"$1\"; app=\"$2\"; i=0; \
+                              while [ \"$i\" -lt 200 ] && kill -0 \"$pid\" 2>/dev/null; do \
+                                sleep 0.05; i=$((i + 1)); \
+                              done; \
+                              /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f \"$app\" >/dev/null 2>&1 || true; \
+                              /usr/bin/open \"$app\"";
+                let spawned = Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg(script)
+                    .arg("--")
+                    .arg(&pid)
+                    .arg(&bundle_root)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .process_group(0)
+                    .spawn();
+                if spawned.is_ok() {
+                    app.cleanup_before_exit();
+                    std::process::exit(0);
+                }
+            }
+        }
+    }
+
+    app.restart();
+}
+
+#[cfg(target_os = "macos")]
+fn macos_app_bundle_root(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::ffi::OsStr;
+    use std::path::Component;
+
+    let macos_dir = exe.parent()?;
+    if macos_dir.components().next_back() != Some(Component::Normal(OsStr::new("MacOS"))) {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.components().next_back() != Some(Component::Normal(OsStr::new("Contents"))) {
+        return None;
+    }
+    let bundle_root = contents_dir.parent()?;
+    if bundle_root.extension() != Some(OsStr::new("app")) {
+        return None;
+    }
+    Some(bundle_root.to_path_buf())
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -784,6 +849,7 @@ pub fn run() {
             activate_camera_extension,
             update_feed_status,
             runtime_shutdown_for_update,
+            restart_app_after_update,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build TruongStream Tauri app");
