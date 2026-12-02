@@ -1,6 +1,6 @@
 import React from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Camera, Plug, RefreshCw, Unplug, Video } from 'lucide-react';
+import { Plug, RefreshCw, Unplug, Video } from 'lucide-react';
 import { useStreamStore } from '../state/useStreamStore';
 import { Dropdown } from './Dropdown';
 import { WindowControls, isWindowsPlatform } from './WindowControls';
@@ -59,7 +59,7 @@ export const TopBar: React.FC = () => {
       <div className="topbar-left">
         {!isWindows && <WindowControls variant="macos" />}
         <div className="app-brand" data-tauri-drag-region>
-          <Camera size={16} strokeWidth={1.7} />
+          <img src="/app-icon.png" width={22} height={22} alt="" />
           <span>TruongStream</span>
         </div>
 
