@@ -375,7 +375,17 @@ export const useStreamStore = create<StreamStore>((set, get) => ({
       }
       saveSettings(next, get().systemConfig, lutChanged);
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : String(err) });
+      // A LUT that failed to load must not stay selected (or get saved), since the
+      // app is still using the previous one.
+      const keepPrevLut = {
+        presetOrCube: prev.presetOrCube,
+        isCustomCube: prev.isCustomCube,
+        customLabel: prev.customLabel,
+      };
+      set({
+        error: err instanceof Error ? err.message : String(err),
+        ...(lutChanged ? { lutConfig: { ...get().lutConfig, ...keepPrevLut } } : {}),
+      });
     }
   },
 

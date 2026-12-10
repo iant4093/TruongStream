@@ -497,6 +497,8 @@ pub struct LutRenderSettings {
     pub output_height: u32,
     /// Also encode a JPEG at full output size when it is wider than the 1920-wide preview,
     /// so the local MJPEG feed keeps 4K detail while the in-app preview stays light.
+    /// Only the macOS GPU path honours this: a 4K JPEG encoded on the CPU takes about
+    /// 100 ms, which would drop the whole feed to a few frames per second.
     #[serde(default)]
     pub full_res_jpeg: bool,
 }
@@ -814,11 +816,6 @@ fn grade_rgb_pixels(
     }
 
     let preview_jpeg = encode_rgb_jpeg(&graded_rgb, width, height, PREVIEW_MAX_WIDTH)?;
-    let full_jpeg = if settings.full_res_jpeg && width > PREVIEW_MAX_WIDTH {
-        encode_rgb_jpeg(&graded_rgb, width, height, 0)?
-    } else {
-        Vec::new()
-    };
 
     Ok(ProcessedFrame {
         width,
@@ -827,7 +824,7 @@ fn grade_rgb_pixels(
         y_plane,
         uv_plane,
         preview_jpeg,
-        full_jpeg,
+        full_jpeg: Vec::new(),
         pipeline_ms: start.elapsed().as_secs_f32() * 1000.0,
     })
 }
@@ -961,6 +958,7 @@ mod tests {
         );
         assert!(f4k.full_jpeg.is_empty());
 
+        // The CPU path never pays for a full-size 4K encode, even when asked.
         let f4k_full = process_raw_frame_with_lut(
             &raw_bgra,
             crate::drivers::FramePixelFormat::Bgra8,
@@ -977,9 +975,6 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(
-            crate::drivers::parse_jpeg_dimensions(&f4k_full.full_jpeg),
-            (3840, 2160)
-        );
+        assert!(f4k_full.full_jpeg.is_empty());
     }
 }
