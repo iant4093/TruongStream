@@ -2,7 +2,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, RunEvent, State};
@@ -15,6 +14,9 @@ use truongstream_core::lut::{
     BuiltinLutPreset, CubeLut, LutRenderSettings, LutSummary, VirtualCamStatus, PREVIEW_MAX_WIDTH,
 };
 use truongstream_core::ring_buffer::MailboxRingBuffer;
+
+mod mjpeg_output;
+use mjpeg_output::{FullFrameEncoder, JpegOutput};
 
 #[cfg(target_os = "windows")]
 use truongstream_windows::{
@@ -46,9 +48,9 @@ impl Default for SystemConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FramePayload {
-    pub graded_data_url: String,
-    pub ungraded_data_url: Option<String>,
+pub struct FrameMeta {
+    pub graded_len: usize,
+    pub ungraded_len: Option<usize>,
     pub width: u32,
     pub height: u32,
     pub source_width: u32,
@@ -132,7 +134,7 @@ const AUTO_SLEEP_AFTER: Duration = Duration::from_secs(30);
 /// The newest processed frame, kept for the UI to pick up whenever it next asks.
 struct PreviewFrame {
     sequence: u64,
-    graded_jpeg: Vec<u8>,
+    graded_jpeg: Arc<Vec<u8>>,
     ungraded_jpeg: Option<Vec<u8>>,
     width: u32,
     height: u32,
@@ -160,8 +162,8 @@ pub struct AppState {
     last_gpu_ms_bits: AtomicU32,
     last_total_ms_bits: AtomicU32,
     last_seq: AtomicU64,
-    latest_jpeg: Arc<RwLock<Vec<u8>>>,
-    frame_tx: tokio::sync::watch::Sender<u64>,
+    mjpeg_out: Arc<JpegOutput>,
+    full_frame_encoder: FullFrameEncoder,
     mjpeg_clients: Arc<AtomicU32>,
     latest_preview: Mutex<Option<Arc<PreviewFrame>>>,
     ui_sequence: AtomicU64,
@@ -189,7 +191,7 @@ impl Default for AppState {
             output_height: target_h,
             ..Default::default()
         });
-        let (frame_tx, _) = tokio::sync::watch::channel(0u64);
+        let mjpeg_out = Arc::new(JpegOutput::default());
         Self {
             session: Mutex::new(None),
             ring_buffer: Mutex::new(None),
@@ -208,8 +210,8 @@ impl Default for AppState {
             last_gpu_ms_bits: AtomicU32::new(0),
             last_total_ms_bits: AtomicU32::new(0),
             last_seq: AtomicU64::new(0),
-            latest_jpeg: Arc::new(RwLock::new(Vec::new())),
-            frame_tx,
+            full_frame_encoder: FullFrameEncoder::new(Arc::clone(&mjpeg_out)),
+            mjpeg_out,
             mjpeg_clients: Arc::new(AtomicU32::new(0)),
             latest_preview: Mutex::new(None),
             ui_sequence: AtomicU64::new(u64::MAX),
@@ -229,7 +231,7 @@ impl AppState {
         *self.camera_id.lock() = None;
         *self.hdmi_input_id.write() = None;
         *self.last_source_format.lock() = String::from("USB PTP MJPEG");
-        self.latest_jpeg.write().clear();
+        self.mjpeg_out.clear();
         self.fps_meter.lock().reset();
         self.clear_frame_state();
     }
@@ -307,23 +309,31 @@ impl AppState {
             .store(total_latency.to_bits(), Ordering::Relaxed);
         self.last_seq.store(frame.sequence, Ordering::Relaxed);
 
-        let graded_jpeg = if processed.preview_jpeg.is_empty() {
+        let graded_jpeg = Arc::new(if processed.preview_jpeg.is_empty() {
             frame.jpeg_bytes.clone()
         } else {
             processed.preview_jpeg
-        };
-        *self.latest_jpeg.write() = if processed.full_jpeg.is_empty() {
-            graded_jpeg.clone()
+        });
+        let gen = self.mjpeg_out.next_gen();
+        if !processed.full_rgb.is_empty() {
+            // 4K for the MJPEG feed on Windows: encoded on spare cores, skipped if all are busy.
+            self.full_frame_encoder.submit(
+                gen,
+                processed.full_rgb,
+                processed.width,
+                processed.height,
+            );
+        } else if !processed.full_jpeg.is_empty() {
+            self.mjpeg_out.publish(gen, Arc::new(processed.full_jpeg));
         } else {
-            processed.full_jpeg
-        };
-        let _ = self.frame_tx.send(frame.sequence);
+            self.mjpeg_out.publish(gen, Arc::clone(&graded_jpeg));
+        }
 
         let ungraded_jpeg = if self.split_preview.load(Ordering::Relaxed) {
             Some(
                 self.gpu_pipeline
                     .process_ungraded_live_preview(&frame)
-                    .unwrap_or_else(|_| graded_jpeg.clone()),
+                    .unwrap_or_else(|_| graded_jpeg.as_ref().clone()),
             )
         } else {
             None
@@ -536,21 +546,49 @@ async fn stop_stream(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+/// Packs a preview frame for the window as raw bytes: a little-endian `u32` length, the
+/// JSON [`FrameMeta`], then the graded JPEG and the optional ungraded JPEG. Raw bytes skip
+/// the base64 data URLs (a third bigger, and decoded twice) that every frame used to cost.
+fn pack_frame(preview: &PreviewFrame, capabilities: Option<CameraCapabilities>) -> Vec<u8> {
+    let meta = FrameMeta {
+        graded_len: preview.graded_jpeg.len(),
+        ungraded_len: preview.ungraded_jpeg.as_ref().map(Vec::len),
+        width: preview.width,
+        height: preview.height,
+        source_width: preview.source_width,
+        source_height: preview.source_height,
+        sequence: preview.sequence,
+        latency_ms: preview.latency_ms,
+        fps: preview.fps,
+        capabilities,
+    };
+    let meta = serde_json::to_vec(&meta).unwrap_or_default();
+    let ungraded = preview.ungraded_jpeg.as_deref().unwrap_or_default();
+    let mut out = Vec::with_capacity(4 + meta.len() + preview.graded_jpeg.len() + ungraded.len());
+    out.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+    out.extend_from_slice(&meta);
+    out.extend_from_slice(&preview.graded_jpeg);
+    out.extend_from_slice(ungraded);
+    out
+}
+
+/// Returns the newest preview frame packed by [`pack_frame`], or no bytes when the window
+/// already has it.
 #[tauri::command]
-async fn get_latest_frame(state: State<'_, Arc<AppState>>) -> Result<Option<FramePayload>, String> {
+async fn get_latest_frame(state: State<'_, Arc<AppState>>) -> Result<tauri::ipc::Response, String> {
     let app = Arc::clone(&state);
-    tokio::task::spawn_blocking(move || {
+    let bytes = tokio::task::spawn_blocking(move || {
         let Some(preview) = app.latest_preview.lock().clone() else {
-            return Ok(None);
+            return Vec::new();
         };
         if app.ui_sequence.swap(preview.sequence, Ordering::Relaxed) == preview.sequence {
-            return Ok(None);
+            return Vec::new();
         }
 
         let capabilities = {
             let guard = app.session.lock();
             let Some(worker) = guard.as_ref() else {
-                return Ok(None);
+                return Vec::new();
             };
             let caps = worker.capabilities();
             let mut last = app.last_caps_sent.lock();
@@ -562,27 +600,11 @@ async fn get_latest_frame(state: State<'_, Arc<AppState>>) -> Result<Option<Fram
             }
         };
 
-        Ok(Some(FramePayload {
-            graded_data_url: format!(
-                "data:image/jpeg;base64,{}",
-                B64.encode(&preview.graded_jpeg)
-            ),
-            ungraded_data_url: preview
-                .ungraded_jpeg
-                .as_ref()
-                .map(|bytes| format!("data:image/jpeg;base64,{}", B64.encode(bytes))),
-            width: preview.width,
-            height: preview.height,
-            source_width: preview.source_width,
-            source_height: preview.source_height,
-            sequence: preview.sequence,
-            latency_ms: preview.latency_ms,
-            fps: preview.fps,
-            capabilities,
-        }))
+        pack_frame(&preview, capabilities)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
@@ -679,7 +701,8 @@ async fn set_lut_config(
 }
 
 /// Applies slider and toggle changes without re-sending or re-parsing the LUT itself.
-#[tauri::command]
+// Async so a slider change never blocks the window while a frame holds the pipeline.
+#[tauri::command(async)]
 fn set_lut_settings(
     intensity: f32,
     mirror: bool,
@@ -871,7 +894,10 @@ fn spawn_frame_pipeline(state: Arc<AppState>, handle: tauri::AppHandle) {
                 match state.process_next_frame() {
                     Ok(true) => {}
                     Ok(false) => {
-                        let idle = if state.ring_buffer.lock().is_some() {
+                        // Check often while frames flow, rarely while the camera sleeps.
+                        let idle = if state.ring_buffer.lock().is_some()
+                            && !state.sensor_sleeping.load(Ordering::Relaxed)
+                        {
                             Duration::from_millis(4)
                         } else {
                             Duration::from_millis(100)
@@ -917,7 +943,7 @@ fn spawn_mjpeg_server(state: Arc<AppState>) {
                 let n = socket.read(&mut req_buf).await.unwrap_or(0);
                 let req = std::str::from_utf8(&req_buf[..n]).unwrap_or("");
                 if req.starts_with("GET /frame.jpg") {
-                    let jpg = app.latest_jpeg.read().clone();
+                    let jpg = app.mjpeg_out.latest();
                     if jpg.is_empty() {
                         let _ = socket
                             .write_all(
@@ -957,9 +983,9 @@ fn spawn_mjpeg_server(state: Arc<AppState>) {
                     return;
                 }
 
-                let mut rx = app.frame_tx.subscribe();
+                let mut rx = app.mjpeg_out.subscribe();
                 loop {
-                    let jpg = app.latest_jpeg.read().clone();
+                    let jpg = app.mjpeg_out.latest();
                     if !jpg.is_empty() {
                         let part = format!(
                             "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
@@ -1111,6 +1137,29 @@ mod tests {
     }
 
     #[test]
+    fn packed_frames_carry_meta_and_both_jpegs() {
+        let preview = PreviewFrame {
+            sequence: 3,
+            graded_jpeg: Arc::new(vec![0xFF, 0xD8, 1]),
+            ungraded_jpeg: Some(vec![0xFF, 0xD8, 2, 2]),
+            width: 1920,
+            height: 1080,
+            source_width: 3840,
+            source_height: 2160,
+            latency_ms: 20.0,
+            fps: 30.0,
+        };
+        let bytes = pack_frame(&preview, None);
+        let meta_len = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+        let meta: serde_json::Value = serde_json::from_slice(&bytes[4..4 + meta_len]).unwrap();
+        assert_eq!(meta["gradedLen"], 3);
+        assert_eq!(meta["ungradedLen"], 4);
+        assert_eq!(meta["sequence"], 3);
+        assert!(meta["capabilities"].is_null());
+        assert_eq!(&bytes[4 + meta_len..], &[0xFF, 0xD8, 1, 0xFF, 0xD8, 2, 2]);
+    }
+
+    #[test]
     fn frames_are_processed_without_the_ui_asking() {
         let state = AppState::default();
         let ring = Arc::new(MailboxRingBuffer::new(2));
@@ -1136,10 +1185,11 @@ mod tests {
         let preview = state.latest_preview.lock().clone().expect("preview stored");
         assert_eq!(preview.sequence, 7);
         assert!(preview.graded_jpeg.starts_with(&[0xFF, 0xD8]));
-        assert!(state.latest_jpeg.read().starts_with(&[0xFF, 0xD8]));
+        assert!(state.mjpeg_out.latest().starts_with(&[0xFF, 0xD8]));
 
         state.shutdown_camera();
         assert!(state.latest_preview.lock().is_none());
+        assert!(state.mjpeg_out.latest().is_empty());
         assert_eq!(state.ui_sequence.load(Ordering::Relaxed), u64::MAX);
     }
 }

@@ -73,6 +73,7 @@ export interface SystemConfig {
   autoSleepSensor: boolean;
 }
 
+/** Frame shape used by the browser preview mock; the app itself sends packed bytes. */
 export interface FramePayload {
   gradedDataUrl: string;
   ungradedDataUrl: string | null;

@@ -4625,7 +4625,6 @@ name = "truongstream-app"
 version = "1.0.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
  "image",
  "parking_lot",
  "reqwest 0.12.28",

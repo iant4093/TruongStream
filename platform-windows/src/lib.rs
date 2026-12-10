@@ -244,23 +244,14 @@ impl NativeD3D11Pipeline {
         let rgb_bytes = unsafe { take_c_vec(out_rgb_ptr, out_rgb_len) };
         let have_rgb = want_preview_jpeg && !rgb_bytes.is_empty();
         let want_full = have_rgb && settings.full_res_jpeg && out_w > PREVIEW_MAX_WIDTH;
-        // The 4K encode for the MJPEG feed is the slow part, so it runs on a second core
-        // alongside the 1080p preview encode instead of after it.
-        let (preview_jpeg, full_jpeg) = std::thread::scope(|scope| {
-            let full =
-                want_full.then(|| scope.spawn(|| encode_rgb_jpeg(&rgb_bytes, out_w, out_h, 0)));
-            let preview = if have_rgb {
-                encode_rgb_jpeg(&rgb_bytes, out_w, out_h, PREVIEW_MAX_WIDTH).ok()
-            } else {
-                Some(Vec::new())
-            };
-            let full = match full {
-                Some(handle) => handle.join().ok().and_then(|r| r.ok()),
-                None => Some(Vec::new()),
-            };
-            (preview, full.unwrap_or_default())
-        });
-        let preview_jpeg = preview_jpeg?;
+        let preview_jpeg = if have_rgb {
+            encode_rgb_jpeg(&rgb_bytes, out_w, out_h, PREVIEW_MAX_WIDTH).ok()?
+        } else {
+            Vec::new()
+        };
+        // The full-size 4K JPEG for the MJPEG feed is slow on the CPU, so the pixels go back
+        // to the app, which encodes them on spare cores without holding up the next frame.
+        let full_rgb = if want_full { rgb_bytes } else { Vec::new() };
         Some(ProcessedFrame {
             width: out_w,
             height: out_h,
@@ -268,7 +259,8 @@ impl NativeD3D11Pipeline {
             y_plane,
             uv_plane,
             preview_jpeg,
-            full_jpeg,
+            full_jpeg: Vec::new(),
+            full_rgb,
             pipeline_ms: out_gpu_ms,
         })
     }
@@ -532,7 +524,8 @@ impl WindowsGpuPipeline {
         export_nv12: bool,
     ) -> anyhow::Result<ProcessedFrame> {
         let lut = self.lut.read();
-        let settings = self.settings.read();
+        // A snapshot, so a slider change never waits for a frame to finish.
+        let settings = self.settings.read().clone();
 
         #[cfg(target_os = "windows")]
         if let Some(frame) = self.try_gpu_jpeg(jpeg_bytes, &lut, &settings, export_nv12, true)? {
@@ -551,7 +544,8 @@ impl WindowsGpuPipeline {
             return self.process_frame(&frame.jpeg_bytes, export_nv12);
         }
         let lut = self.lut.read();
-        let settings = self.settings.read();
+        // A snapshot, so a slider change never waits for a frame to finish.
+        let settings = self.settings.read().clone();
         self.process_raw_with_settings(frame, &lut, &settings, export_nv12, true)
     }
 
