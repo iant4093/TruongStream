@@ -198,6 +198,7 @@ impl FfiOutputs {
             uv_plane,
             preview_jpeg,
             full_jpeg,
+            full_rgb: Vec::new(),
             pipeline_ms: self.gpu_ms,
         })
     }
@@ -607,7 +608,8 @@ impl MacOsGpuPipeline {
             return self.process_frame(&frame.jpeg_bytes, export_nv12_bytes);
         }
         let lut = self.lut.read();
-        let settings = self.settings.read();
+        // A snapshot, so a slider change never waits for a frame to finish.
+        let settings = self.settings.read().clone();
         self.process_raw_with_settings(frame, &lut, &settings, export_nv12_bytes, true)
     }
 
@@ -679,7 +681,8 @@ impl MacOsGpuPipeline {
         encode_preview_jpeg: bool,
     ) -> anyhow::Result<ProcessedFrame> {
         let lut = self.lut.read();
-        let settings = self.settings.read();
+        // A snapshot, so a slider change never waits for a frame to finish.
+        let settings = self.settings.read().clone();
 
         #[cfg(target_os = "macos")]
         if let Some(native) = self.native.lock().as_ref() {

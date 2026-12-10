@@ -107,8 +107,11 @@ export const App: React.FC = () => {
     let inflight = false;
 
     const frameIntervalMs = Math.max(16, Math.round(1000 / Math.max(fpsCap, 15)));
+    // Nothing to draw while the window is minimized or hidden; OBS and Zoom keep getting
+    // frames from the app's own frame thread.
+    const hidden = () => document.visibilityState === 'hidden';
     const frameTimer = window.setInterval(() => {
-      if (!active || inflight) return;
+      if (!active || inflight || hidden()) return;
       inflight = true;
       void pollFrame().finally(() => {
         inflight = false;
@@ -116,7 +119,7 @@ export const App: React.FC = () => {
     }, frameIntervalMs);
 
     const telemetryTimer = window.setInterval(() => {
-      if (active) void pollTelemetry();
+      if (active && !hidden()) void pollTelemetry();
     }, 500);
 
     return () => {

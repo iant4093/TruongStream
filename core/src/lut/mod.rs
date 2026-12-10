@@ -497,7 +497,8 @@ pub struct LutRenderSettings {
     pub output_height: u32,
     /// Also encode a JPEG at full output size when it is wider than the 1920-wide preview,
     /// so the local MJPEG feed keeps 4K detail while the in-app preview stays light.
-    /// The macOS and Windows GPU paths honour this; the plain CPU fallback skips it.
+    /// The macOS and Windows GPU paths honour this (Windows hands back `full_rgb` for the caller
+    /// to encode); the plain CPU fallback skips it.
     #[serde(default)]
     pub full_res_jpeg: bool,
 }
@@ -540,6 +541,10 @@ pub struct ProcessedFrame {
     /// Full-size graded JPEG, filled only when `full_res_jpeg` was requested and the output is
     /// wider than the preview. Empty means `preview_jpeg` already holds the full frame.
     pub full_jpeg: Vec<u8>,
+    /// Full-size graded RGB8 pixels, filled instead of `full_jpeg` on platforms without a
+    /// fast hardware JPEG encoder (Windows), so the caller can encode them on spare cores
+    /// without holding up the next frame.
+    pub full_rgb: Vec<u8>,
     pub pipeline_ms: f32,
 }
 
@@ -624,6 +629,7 @@ pub fn process_jpeg_with_lut(
             uv_plane: Vec::new(),
             preview_jpeg: jpeg_bytes.to_vec(),
             full_jpeg: Vec::new(),
+            full_rgb: Vec::new(),
             pipeline_ms: start.elapsed().as_secs_f32() * 1000.0,
         });
     }
@@ -824,6 +830,7 @@ fn grade_rgb_pixels(
         uv_plane,
         preview_jpeg,
         full_jpeg: Vec::new(),
+        full_rgb: Vec::new(),
         pipeline_ms: start.elapsed().as_secs_f32() * 1000.0,
     })
 }
@@ -975,5 +982,6 @@ mod tests {
         )
         .unwrap();
         assert!(f4k_full.full_jpeg.is_empty());
+        assert!(f4k_full.full_rgb.is_empty());
     }
 }

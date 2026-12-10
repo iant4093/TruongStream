@@ -9,6 +9,7 @@ import type {
   PipelineTelemetry,
   SystemConfig,
 } from '../types/ipc';
+import { decodeFramePacket, releaseFrameUrls, rotateFrameUrls } from '../services/framePacket';
 
 export type InspectorTab = 'camera' | 'color' | 'system';
 
@@ -227,6 +228,7 @@ export const useStreamStore = create<StreamStore>((set, get) => ({
         shutterRuleAuto: false,
         busy: false,
       });
+      releaseFrameUrls();
       await get().pollTelemetry();
     } catch (err) {
       set({ busy: false, error: err instanceof Error ? err.message : String(err) });
@@ -245,16 +247,31 @@ export const useStreamStore = create<StreamStore>((set, get) => ({
 
   pollFrame: async () => {
     try {
-      const frame = await invoke<FramePayload | null>('get_latest_frame');
-      if (frame) {
+      // The app sends raw bytes; the browser preview mock sends a payload with image paths.
+      const frame = await invoke<ArrayBuffer | Uint8Array | number[] | FramePayload | null>(
+        'get_latest_frame',
+      );
+      if (!frame) return;
+      if (frame instanceof ArrayBuffer || frame instanceof Uint8Array || Array.isArray(frame)) {
+        const packet = decodeFramePacket(frame);
+        if (!packet) return;
+        const gradedFrameUrl = URL.createObjectURL(packet.graded);
+        const ungradedFrameUrl = packet.ungraded ? URL.createObjectURL(packet.ungraded) : null;
         // Telemetry (fps, sizes) refreshes on its own timer; only the picture and
         // changed camera settings come with each frame.
         set({
-          gradedFrameUrl: frame.gradedDataUrl,
-          ungradedFrameUrl: frame.ungradedDataUrl,
-          ...(frame.capabilities ? { capabilities: frame.capabilities } : {}),
+          gradedFrameUrl,
+          ungradedFrameUrl,
+          ...(packet.meta.capabilities ? { capabilities: packet.meta.capabilities } : {}),
         });
+        rotateFrameUrls(ungradedFrameUrl ? [gradedFrameUrl, ungradedFrameUrl] : [gradedFrameUrl]);
+        return;
       }
+      set({
+        gradedFrameUrl: frame.gradedDataUrl,
+        ungradedFrameUrl: frame.ungradedDataUrl,
+        ...(frame.capabilities ? { capabilities: frame.capabilities } : {}),
+      });
     } catch {
       // Frame polling errors are surfaced via telemetry/connection status.
     }
