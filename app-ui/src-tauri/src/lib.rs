@@ -264,6 +264,17 @@ impl AppState {
 
         let processed = self.gpu_pipeline.process_live_frame(&frame, false)?;
 
+        // The camera may have been disconnected or swapped while this frame was being
+        // graded; don't let a stale frame land on the outputs after that.
+        let still_current = self
+            .ring_buffer
+            .lock()
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &ring));
+        if !still_current {
+            return Ok(false);
+        }
+
         *self.last_source_format.lock() =
             String::from(if frame.pixel_format == FramePixelFormat::Jpeg {
                 "USB PTP MJPEG"
