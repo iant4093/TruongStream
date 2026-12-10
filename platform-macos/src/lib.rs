@@ -65,6 +65,7 @@ mod ffi {
             dom_max_b: f32,
             want_nv12_bytes: bool,
             want_preview_jpeg: bool,
+            want_full_jpeg: bool,
             out_width: *mut u32,
             out_height: *mut u32,
             out_iosurface_id: *mut u32,
@@ -75,6 +76,8 @@ mod ffi {
             out_uv_len: *mut usize,
             out_preview_ptr: *mut *mut u8,
             out_preview_len: *mut usize,
+            out_full_ptr: *mut *mut u8,
+            out_full_len: *mut usize,
         ) -> bool;
         pub fn ts_macos_pipeline_process_bgra(
             ptr: *mut std::ffi::c_void,
@@ -96,6 +99,7 @@ mod ffi {
             dom_max_b: f32,
             want_nv12_bytes: bool,
             want_preview_jpeg: bool,
+            want_full_jpeg: bool,
             out_width: *mut u32,
             out_height: *mut u32,
             out_iosurface_id: *mut u32,
@@ -106,6 +110,8 @@ mod ffi {
             out_uv_len: *mut usize,
             out_preview_ptr: *mut *mut u8,
             out_preview_len: *mut usize,
+            out_full_ptr: *mut *mut u8,
+            out_full_len: *mut usize,
         ) -> bool;
         pub fn ts_macos_activate_camera_extension() -> *mut c_char;
         pub fn ts_macos_free_cstr(ptr: *mut c_char);
@@ -155,6 +161,8 @@ struct FfiOutputs {
     uv_len: usize,
     preview_ptr: *mut u8,
     preview_len: usize,
+    full_ptr: *mut u8,
+    full_len: usize,
 }
 
 #[cfg(target_os = "macos")]
@@ -171,6 +179,9 @@ impl FfiOutputs {
                 if !self.preview_ptr.is_null() {
                     ffi::ts_macos_free_buffer(self.preview_ptr);
                 }
+                if !self.full_ptr.is_null() {
+                    ffi::ts_macos_free_buffer(self.full_ptr);
+                }
             }
             return None;
         }
@@ -178,6 +189,7 @@ impl FfiOutputs {
         let y_plane = unsafe { take_c_vec(self.y_ptr, self.y_len) };
         let uv_plane = unsafe { take_c_vec(self.uv_ptr, self.uv_len) };
         let preview_jpeg = unsafe { take_c_vec(self.preview_ptr, self.preview_len) };
+        let full_jpeg = unsafe { take_c_vec(self.full_ptr, self.full_len) };
         Some(ProcessedFrame {
             width: self.width,
             height: self.height,
@@ -185,6 +197,7 @@ impl FfiOutputs {
             y_plane,
             uv_plane,
             preview_jpeg,
+            full_jpeg,
             pipeline_ms: self.gpu_ms,
         })
     }
@@ -247,6 +260,7 @@ impl NativeMetalPipeline {
                 lut.domain_max[2],
                 want_nv12_bytes,
                 want_preview_jpeg,
+                want_preview_jpeg && settings.full_res_jpeg,
                 &mut out.width,
                 &mut out.height,
                 &mut out.iosurface_id,
@@ -257,6 +271,8 @@ impl NativeMetalPipeline {
                 &mut out.uv_len,
                 &mut out.preview_ptr,
                 &mut out.preview_len,
+                &mut out.full_ptr,
+                &mut out.full_len,
             )
         };
         out.into_processed_frame(ok)
@@ -293,6 +309,7 @@ impl NativeMetalPipeline {
                 lut.domain_max[2],
                 want_nv12_bytes,
                 want_preview_jpeg,
+                want_preview_jpeg && settings.full_res_jpeg,
                 &mut out.width,
                 &mut out.height,
                 &mut out.iosurface_id,
@@ -303,6 +320,8 @@ impl NativeMetalPipeline {
                 &mut out.uv_len,
                 &mut out.preview_ptr,
                 &mut out.preview_len,
+                &mut out.full_ptr,
+                &mut out.full_len,
             )
         };
         out.into_processed_frame(ok)
@@ -684,7 +703,10 @@ impl MacOsGpuPipeline {
 #[derive(Clone)]
 pub struct MacOsVirtualCamSink {
     active: Arc<AtomicBool>,
+    /// Consumers the host app counts itself (MJPEG feed clients).
     consumers: Arc<AtomicU32>,
+    /// Consumers the CMIO camera extension reports through the bridge file.
+    ext_consumers: Arc<AtomicU32>,
     last_iosurface_id: Arc<AtomicU32>,
     resolution: Arc<RwLock<(u32, u32, u32)>>,
     #[cfg(unix)]
@@ -702,6 +724,7 @@ impl MacOsVirtualCamSink {
         Self {
             active: Arc::new(AtomicBool::new(false)),
             consumers: Arc::new(AtomicU32::new(0)),
+            ext_consumers: Arc::new(AtomicU32::new(0)),
             last_iosurface_id: Arc::new(AtomicU32::new(0)),
             resolution: Arc::new(RwLock::new((1920, 1080, 60))),
             #[cfg(unix)]
@@ -732,7 +755,36 @@ impl MacOsVirtualCamSink {
     }
 
     pub fn consumer_count(&self) -> u32 {
-        self.consumers.load(Ordering::Relaxed)
+        self.consumers
+            .load(Ordering::Relaxed)
+            .saturating_add(self.ext_consumers.load(Ordering::Relaxed))
+    }
+
+    /// Re-reads how many apps the camera extension is serving, so the host notices a
+    /// new viewer (for example Zoom opening the camera) even while no frames are published.
+    pub fn poll_consumers(&self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileExt;
+            let Ok(file) = std::fs::File::open(CMIO_BRIDGE_PATH) else {
+                return;
+            };
+            let mut header = [0u8; 16];
+            if file.read_at(&mut header, 0).is_ok() {
+                self.store_ext_consumers(&header);
+            }
+        }
+    }
+
+    fn store_ext_consumers(&self, header: &[u8]) {
+        if header.len() < 16 {
+            return;
+        }
+        let magic = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+        if magic == CMIO_BRIDGE_MAGIC {
+            let count = u32::from_le_bytes([header[12], header[13], header[14], header[15]]);
+            self.ext_consumers.store(count, Ordering::Relaxed);
+        }
     }
 
     pub fn last_iosurface_id(&self) -> u32 {
@@ -770,19 +822,7 @@ impl MacOsVirtualCamSink {
 
             let mut existing = [0u8; 64];
             if file.read_at(&mut existing, 0).is_ok() {
-                let magic =
-                    u32::from_le_bytes([existing[0], existing[1], existing[2], existing[3]]);
-                if magic == CMIO_BRIDGE_MAGIC {
-                    let ext_consumers = u32::from_le_bytes([
-                        existing[12],
-                        existing[13],
-                        existing[14],
-                        existing[15],
-                    ]);
-                    if ext_consumers > 0 {
-                        self.consumers.store(ext_consumers, Ordering::Relaxed);
-                    }
-                }
+                self.store_ext_consumers(&existing);
             }
 
             let (_, _, fps) = *self.resolution.read();
@@ -796,7 +836,7 @@ impl MacOsVirtualCamSink {
             buf[0..4].copy_from_slice(&CMIO_BRIDGE_MAGIC.to_le_bytes());
             buf[4..8].copy_from_slice(&1u32.to_le_bytes());
             buf[8..12].copy_from_slice(&active.to_le_bytes());
-            buf[12..16].copy_from_slice(&self.consumer_count().to_le_bytes());
+            buf[12..16].copy_from_slice(&self.ext_consumers.load(Ordering::Relaxed).to_le_bytes());
             buf[16..20].copy_from_slice(&width.to_le_bytes());
             buf[20..24].copy_from_slice(&height.to_le_bytes());
             buf[24..28].copy_from_slice(&fps.to_le_bytes());

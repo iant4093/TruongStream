@@ -207,6 +207,8 @@ impl CubeLut {
         let mut domain_max = [1.0f32, 1.0, 1.0];
         let mut data: Vec<[f32; 4]> = Vec::new();
 
+        // Editors on Windows often save a UTF-8 byte-order mark ahead of the first keyword.
+        let input = input.strip_prefix('\u{FEFF}').unwrap_or(input);
         for (idx, raw_line) in input.lines().enumerate() {
             let line_no = idx + 1;
             let without_comment = raw_line.split('#').next().unwrap_or("").trim();
@@ -278,6 +280,15 @@ impl CubeLut {
                 }
                 domain_min = [vals[0]; 3];
                 domain_max = [vals[1]; 3];
+                continue;
+            }
+
+            // Skip keywords this parser doesn't use, such as Resolve's LUT_IN_VIDEO_RANGE.
+            if without_comment
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+            {
                 continue;
             }
 
@@ -484,6 +495,10 @@ pub struct LutRenderSettings {
     pub output_width: u32,
     /// Target output height in pixels (`0` preserves the camera frame's native height).
     pub output_height: u32,
+    /// Also encode a JPEG at full output size when it is wider than the 1920-wide preview,
+    /// so the local MJPEG feed keeps 4K detail while the in-app preview stays light.
+    #[serde(default)]
+    pub full_res_jpeg: bool,
 }
 
 impl Default for LutRenderSettings {
@@ -495,6 +510,7 @@ impl Default for LutRenderSettings {
             crop_zoom: 1.0,
             output_width: 0,
             output_height: 0,
+            full_res_jpeg: false,
         }
     }
 }
@@ -520,7 +536,58 @@ pub struct ProcessedFrame {
     pub y_plane: Vec<u8>,
     pub uv_plane: Vec<u8>,
     pub preview_jpeg: Vec<u8>,
+    /// Full-size graded JPEG, filled only when `full_res_jpeg` was requested and the output is
+    /// wider than the preview. Empty means `preview_jpeg` already holds the full frame.
+    pub full_jpeg: Vec<u8>,
     pub pipeline_ms: f32,
+}
+
+/// Widest JPEG the in-app preview needs; larger outputs are scaled down for it.
+pub const PREVIEW_MAX_WIDTH: u32 = 1920;
+
+/// Encodes packed RGB8 pixels as a quality-86 JPEG, scaling down (nearest neighbour) to
+/// `max_width` when the frame is wider. `max_width == 0` keeps the full size.
+pub fn encode_rgb_jpeg(
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    max_width: u32,
+) -> anyhow::Result<Vec<u8>> {
+    if width < 1 || height < 1 || rgb.len() < (width as usize) * (height as usize) * 3 {
+        anyhow::bail!("invalid RGB frame {width}x{height} for JPEG encoding");
+    }
+    let mut out = Vec::with_capacity(65_536);
+    if max_width > 0 && width > max_width {
+        let prev_w = max_width;
+        let prev_h = ((height as u64 * prev_w as u64) / width as u64).max(2) as u32 & !1;
+        let mut scaled = vec![0u8; (prev_w * prev_h * 3) as usize];
+        for py in 0..prev_h {
+            let sy = ((py as u64 * height as u64) / prev_h as u64) as u32;
+            for px in 0..prev_w {
+                let sx = ((px as u64 * width as u64) / prev_w as u64) as u32;
+                let s = ((sy * width + sx) * 3) as usize;
+                let d = ((py * prev_w + px) * 3) as usize;
+                scaled[d..d + 3].copy_from_slice(&rgb[s..s + 3]);
+            }
+        }
+        encode_rgb_jpeg_exact(&mut out, &scaled, prev_w, prev_h)?;
+    } else {
+        encode_rgb_jpeg_exact(&mut out, rgb, width, height)?;
+    }
+    Ok(out)
+}
+
+fn encode_rgb_jpeg_exact(
+    out: &mut Vec<u8>,
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+) -> anyhow::Result<()> {
+    let w = u16::try_from(width).map_err(|_| anyhow::anyhow!("frame too wide for JPEG"))?;
+    let h = u16::try_from(height).map_err(|_| anyhow::anyhow!("frame too tall for JPEG"))?;
+    let len = (width as usize) * (height as usize) * 3;
+    jpeg_encoder::Encoder::new(out, 86).encode(&rgb[..len], w, h, jpeg_encoder::ColorType::Rgb)?;
+    Ok(())
 }
 
 /// Applies 3D LUT trilinear grading, mirror/flip/digital crop, and BT.709 RGB->NV12 conversion
@@ -555,6 +622,7 @@ pub fn process_jpeg_with_lut(
             y_plane: Vec::new(),
             uv_plane: Vec::new(),
             preview_jpeg: jpeg_bytes.to_vec(),
+            full_jpeg: Vec::new(),
             pipeline_ms: start.elapsed().as_secs_f32() * 1000.0,
         });
     }
@@ -745,26 +813,12 @@ fn grade_rgb_pixels(
         }
     }
 
-    let mut preview_jpeg = Vec::with_capacity(65_536);
-    let mut cursor = std::io::Cursor::new(&mut preview_jpeg);
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cursor, 86);
-    if width > 1920 {
-        let prev_w = 1920u32;
-        let prev_h = ((height as u64 * prev_w as u64) / width as u64).max(2) as u32 & !1;
-        let mut preview_rgb = vec![0u8; (prev_w * prev_h * 3) as usize];
-        for py in 0..prev_h {
-            let sy = ((py as u64 * height as u64) / prev_h as u64) as u32;
-            for px in 0..prev_w {
-                let sx = ((px as u64 * width as u64) / prev_w as u64) as u32;
-                let s = ((sy * width + sx) * 3) as usize;
-                let d = ((py * prev_w + px) * 3) as usize;
-                preview_rgb[d..d + 3].copy_from_slice(&graded_rgb[s..s + 3]);
-            }
-        }
-        encoder.encode(&preview_rgb, prev_w, prev_h, image::ExtendedColorType::Rgb8)?;
+    let preview_jpeg = encode_rgb_jpeg(&graded_rgb, width, height, PREVIEW_MAX_WIDTH)?;
+    let full_jpeg = if settings.full_res_jpeg && width > PREVIEW_MAX_WIDTH {
+        encode_rgb_jpeg(&graded_rgb, width, height, 0)?
     } else {
-        encoder.encode(&graded_rgb, width, height, image::ExtendedColorType::Rgb8)?;
-    }
+        Vec::new()
+    };
 
     Ok(ProcessedFrame {
         width,
@@ -773,6 +827,7 @@ fn grade_rgb_pixels(
         y_plane,
         uv_plane,
         preview_jpeg,
+        full_jpeg,
         pipeline_ms: start.elapsed().as_secs_f32() * 1000.0,
     })
 }
@@ -814,6 +869,15 @@ mod tests {
             assert!((sample[1] - 0.61).abs() < 1e-4);
             assert!((sample[2] - 0.84).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn accepts_bom_and_resolve_video_range_keywords() {
+        let body = serialize_identity_cube(2);
+        let text = format!("\u{FEFF}LUT_IN_VIDEO_RANGE\nLUT_OUT_VIDEO_RANGE\n{body}");
+        let lut = CubeLut::parse(&text).expect("Resolve-style cube parses");
+        assert_eq!(lut.size, 2);
+        assert_eq!(lut.data.len(), 8);
     }
 
     #[test]
@@ -891,5 +955,31 @@ mod tests {
         .unwrap();
         assert_eq!((f4k.width, f4k.height), (3840, 2160));
         assert!(f4k.preview_jpeg.starts_with(&[0xFF, 0xD8]));
+        assert_eq!(
+            crate::drivers::parse_jpeg_dimensions(&f4k.preview_jpeg),
+            (1920, 1080)
+        );
+        assert!(f4k.full_jpeg.is_empty());
+
+        let f4k_full = process_raw_frame_with_lut(
+            &raw_bgra,
+            crate::drivers::FramePixelFormat::Bgra8,
+            64,
+            36,
+            &lut,
+            &LutRenderSettings {
+                intensity: 0.8,
+                output_width: 3840,
+                output_height: 2160,
+                full_res_jpeg: true,
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            crate::drivers::parse_jpeg_dimensions(&f4k_full.full_jpeg),
+            (3840, 2160)
+        );
     }
 }

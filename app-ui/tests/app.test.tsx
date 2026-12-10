@@ -46,11 +46,70 @@ afterEach(async () => {
   winState.maximized = false;
   winState.fullscreen = false;
   vi.clearAllMocks();
+  window.localStorage.clear();
   await useStreamStore.getState().disconnectCamera();
   useStreamStore.setState(initialState, true);
 });
 
 describe('TruongStream Studio UI', () => {
+  it('restores the saved LUT and system settings when the app starts', async () => {
+    window.localStorage.setItem(
+      'truongstream.settings.v1',
+      JSON.stringify({
+        lut: {
+          presetOrCube: 'teal_orange',
+          isCustomCube: false,
+          customLabel: null,
+          intensity: 0.4,
+          mirror: true,
+          flip: false,
+          crop: 1.2,
+        },
+        system: { resolution: '4k', fpsCap: 30, autoSleepSensor: false },
+      }),
+    );
+
+    render(<App />);
+
+    await waitFor(() => {
+      const st = useStreamStore.getState();
+      expect(st.lutConfig.intensity).toBe(0.4);
+      expect(st.lutConfig.mirror).toBe(true);
+      expect(st.activeLutSummary?.title).toBe('Cinematic Teal & Orange');
+      expect(st.systemConfig.resolution).toBe('4k');
+      expect(st.systemConfig.fpsCap).toBe(30);
+      expect(st.systemConfig.autoSleepSensor).toBe(false);
+    });
+  });
+
+  it('shows why live view stopped when the camera goes silent', async () => {
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText(/Canon EOS R7/)).toBeTruthy();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }));
+    });
+    const tel = useStreamStore.getState().telemetry;
+    expect(tel).toBeTruthy();
+    const message = 'The camera stopped sending video.';
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: unknown } })
+      .__TAURI_INTERNALS__;
+    const original = internals.invoke as (cmd: string, ...rest: unknown[]) => Promise<unknown>;
+    internals.invoke = async (cmd: string, ...rest: unknown[]) =>
+      cmd === 'get_telemetry'
+        ? { ...tel, streaming: false, streamError: message }
+        : original(cmd, ...rest);
+    try {
+      await act(async () => {
+        await useStreamStore.getState().pollTelemetry();
+      });
+    } finally {
+      internals.invoke = original;
+    }
+    expect(useStreamStore.getState().error).toBe(message);
+  });
+
   it('discovers Canon EOS R7, connects, streams telemetry, and updates camera properties', async () => {
     render(<App />);
 

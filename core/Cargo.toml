@@ -18,6 +18,7 @@ tracing.workspace = true
 parking_lot.workspace = true
 bytemuck.workspace = true
 image.workspace = true
+jpeg-encoder.workspace = true
 
 [dev-dependencies]
 ctrlc.workspace = true

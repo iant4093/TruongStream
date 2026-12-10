@@ -82,6 +82,7 @@ export interface StreamStore {
   loadCustomCube: (cubeText: string, fileName: string) => Promise<void>;
   updateSystemConfig: (patch: Partial<SystemConfig>) => Promise<void>;
   setHdmiInput: (deviceId: string | null) => Promise<void>;
+  restoreSavedSettings: () => Promise<void>;
 }
 
 const DEFAULT_LUT_CONFIG: LutUiConfig = {
@@ -93,6 +94,51 @@ const DEFAULT_LUT_CONFIG: LutUiConfig = {
   flip: false,
   crop: 1.0,
 };
+
+const SETTINGS_KEY = 'truongstream.settings.v1';
+const CUSTOM_CUBE_KEY = 'truongstream.customCube.v1';
+
+interface SavedSettings {
+  lut: LutUiConfig;
+  system: SystemConfig;
+}
+
+function readSavedSettings(): SavedSettings | null {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedSettings>;
+    if (!parsed.lut || !parsed.system) return null;
+    const lut = { ...DEFAULT_LUT_CONFIG, ...parsed.lut };
+    if (lut.isCustomCube) {
+      const cube = window.localStorage.getItem(CUSTOM_CUBE_KEY);
+      if (cube) {
+        lut.presetOrCube = cube;
+      } else {
+        Object.assign(lut, { presetOrCube: 'neutral', isCustomCube: false, customLabel: null });
+      }
+    }
+    return { lut, system: parsed.system };
+  } catch {
+    return null;
+  }
+}
+
+function saveSettings(lut: LutUiConfig, system: SystemConfig, cubeChanged = false): void {
+  try {
+    if (cubeChanged && lut.isCustomCube) {
+      window.localStorage.setItem(CUSTOM_CUBE_KEY, lut.presetOrCube);
+    }
+    // The custom cube text is stored once on its own, so slider moves only rewrite this small entry.
+    const small: SavedSettings = {
+      lut: lut.isCustomCube ? { ...lut, presetOrCube: '' } : lut,
+      system,
+    };
+    window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(small));
+  } catch {
+    // Storage full or unavailable: settings just won't survive a restart.
+  }
+}
 
 function findShutterForFps(caps: CameraCapabilities | null, fpsCap: number): number | null {
   const opts = caps?.properties.shutter_speed?.allowed_values ?? [];
@@ -201,24 +247,12 @@ export const useStreamStore = create<StreamStore>((set, get) => ({
     try {
       const frame = await invoke<FramePayload | null>('get_latest_frame');
       if (frame) {
-        const prevTelemetry = get().telemetry;
+        // Telemetry (fps, sizes) refreshes on its own timer; only the picture and
+        // changed camera settings come with each frame.
         set({
           gradedFrameUrl: frame.gradedDataUrl,
           ungradedFrameUrl: frame.ungradedDataUrl,
-          capabilities: frame.capabilities,
-          ...(prevTelemetry
-            ? {
-                telemetry: {
-                  ...prevTelemetry,
-                  width: frame.width,
-                  height: frame.height,
-                  sourceWidth: frame.sourceWidth,
-                  sourceHeight: frame.sourceHeight,
-                  fps: frame.fps,
-                  latencyMs: frame.latencyMs,
-                },
-              }
-            : {}),
+          ...(frame.capabilities ? { capabilities: frame.capabilities } : {}),
         });
       }
     } catch {
@@ -229,10 +263,14 @@ export const useStreamStore = create<StreamStore>((set, get) => ({
   pollTelemetry: async () => {
     try {
       const telemetry = await invoke<PipelineTelemetry>('get_telemetry');
+      const prevError = get().telemetry?.streamError ?? null;
+      const newError =
+        telemetry.streamError && telemetry.streamError !== prevError ? telemetry.streamError : null;
       set({
         telemetry,
         systemConfig: telemetry.systemConfig,
         activeLutSummary: telemetry.activeLut,
+        ...(newError ? { error: newError } : {}),
       });
     } catch {
       // Ignore transient IPC shutdown errors.
@@ -310,18 +348,32 @@ export const useStreamStore = create<StreamStore>((set, get) => ({
   },
 
   updateLutConfig: async (patch) => {
-    const next: LutUiConfig = { ...get().lutConfig, ...patch };
+    const prev = get().lutConfig;
+    const next: LutUiConfig = { ...prev, ...patch };
+    const lutChanged =
+      next.presetOrCube !== prev.presetOrCube || next.isCustomCube !== prev.isCustomCube;
     set({ lutConfig: next, error: null });
     try {
-      const activeLutSummary = await invoke<LutSummary>('set_lut_config', {
-        presetOrCube: next.presetOrCube,
-        isCustomCube: next.isCustomCube,
-        intensity: next.intensity,
-        mirror: next.mirror,
-        flip: next.flip,
-        crop: next.crop,
-      });
-      set({ activeLutSummary });
+      if (lutChanged) {
+        const activeLutSummary = await invoke<LutSummary>('set_lut_config', {
+          presetOrCube: next.presetOrCube,
+          isCustomCube: next.isCustomCube,
+          intensity: next.intensity,
+          mirror: next.mirror,
+          flip: next.flip,
+          crop: next.crop,
+        });
+        set({ activeLutSummary });
+      } else {
+        // Sliders and toggles: skip re-sending and re-parsing the whole LUT.
+        await invoke('set_lut_settings', {
+          intensity: next.intensity,
+          mirror: next.mirror,
+          flip: next.flip,
+          crop: next.crop,
+        });
+      }
+      saveSettings(next, get().systemConfig, lutChanged);
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -345,6 +397,7 @@ export const useStreamStore = create<StreamStore>((set, get) => ({
         autoSleepSensor: next.autoSleepSensor,
       });
       set({ systemConfig: saved });
+      saveSettings(get().lutConfig, saved);
       if (patch.fpsCap !== undefined && get().shutterRuleAuto) {
         const targetRaw = findShutterForFps(get().capabilities, saved.fpsCap);
         if (targetRaw !== null) {
@@ -358,6 +411,29 @@ export const useStreamStore = create<StreamStore>((set, get) => ({
       await get().pollTelemetry();
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  restoreSavedSettings: async () => {
+    const saved = readSavedSettings();
+    if (!saved) return;
+    try {
+      const system = await invoke<SystemConfig>('set_system_config', {
+        resolution: saved.system.resolution,
+        fpsCap: saved.system.fpsCap,
+        autoSleepSensor: saved.system.autoSleepSensor,
+      });
+      const activeLutSummary = await invoke<LutSummary>('set_lut_config', {
+        presetOrCube: saved.lut.presetOrCube,
+        isCustomCube: saved.lut.isCustomCube,
+        intensity: saved.lut.intensity,
+        mirror: saved.lut.mirror,
+        flip: saved.lut.flip,
+        crop: saved.lut.crop,
+      });
+      set({ systemConfig: system, lutConfig: saved.lut, activeLutSummary });
+    } catch {
+      // A saved custom LUT that no longer parses: start from the defaults instead.
     }
   },
 

@@ -143,7 +143,9 @@ public:
         ComPtr<IMFAttributes> readerAttrs;
         MFCreateAttributes(&readerAttrs, 1);
         if (readerAttrs) {
-            readerAttrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+            // The advanced Video Processor MFT converts YUY2/NV12 to RGB32 far faster than the
+            // legacy MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING path, which Microsoft marks as unoptimized.
+            readerAttrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
         }
 
         if (FAILED(MFCreateSourceReaderFromMediaSource(mediaSource_.Get(), readerAttrs.Get(), &reader_))) {

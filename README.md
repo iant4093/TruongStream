@@ -71,11 +71,11 @@ Screenshots show the Studio UI in the browser preview (`Canon EOS R7` USB PTP se
 - Dynamic capability discovery: parses camera availability tables (`0xC18A` on Canon, `SDIO_GetAllExtDevicePropInfo` on Sony, `GetDevicePropDesc` on Nikon/Fujifilm) on connect without hardcoding shutter speeds, apertures, or ISOs
 - Two-way physical dial sync: turning an ISO, shutter, or aperture dial on the camera body updates the Studio UI in real time, with Manual (`M`) dial validation
 - `Auto (180° Rule)` shutter speed mode (`1/60` at 30 FPS, `1/125` at 60 FPS), tap-to-focus coordinate mapping with `1-Point AF`, `One-Shot` / `AF-C` switching, manual focus step nudges, and one-click reset back to `Whole Area AF`
-- OS conflict handling: detects competing `ptpcamerad` / `mscamerad-xpc` locks on macOS and builds native Windows WPD (`IPortableDevice`) + PTP support so users never need Zadig driver replacement
+- OS conflict handling: detects competing `ptpcamerad` / `mscamerad-xpc` locks on macOS; on Windows, USB cameras currently need the WinUSB driver (installed once with [Zadig](https://zadig.akeo.ie/)), and the app says so if it is missing
 
 **Uncompressed 1080p / 4K HDMI & Hybrid Mode**
 
-- Native uncompressed capture ingestion via `AVFoundation` on macOS (`TS_MACOS_HDMI`) and `Media Foundation` (`IMFSourceReader` with `MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING`) on Windows
+- Native uncompressed capture ingestion via `AVFoundation` on macOS (`TS_MACOS_HDMI`) and `Media Foundation` (`IMFSourceReader` with `MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING`) on Windows
 - Supports standalone capture-card operation (`Elgato Cam Link 4K`, `HD60 X`, `Magewell`, `Blackmagic`, generic USB 3.0 UVC HDMI) as well as **Hybrid USB PTP + HDMI** mode: pair any HDMI capture device under **System › Video Input Source** to get full uncompressed `1920×1080` or `3840×2160` video while USB PTP continues controlling camera dials and autofocus
 - Passes uncompressed `BGRA8` / `YUY2` / `NV12` frames directly into the Metal (`ts_macos_pipeline_process_bgra`) and Direct3D 11 (`ts_win_pipeline_process_bgra`) 3D LUT compute shaders without JPEG recompression
 
@@ -88,7 +88,7 @@ Screenshots show the Studio UI in the browser preview (`Canon EOS R7` USB PTP se
 **OS Virtual Camera Sinks, Local MJPEG Stream & Studio UI**
 
 - **macOS (`CMIOExtension`) & Local MJPEG Loopback**: CoreMediaIO virtual camera sink (`IOSurface`) alongside an always-on local HTTP loopback server (`http://127.0.0.1:49210/stream.mjpeg` & `/frame.jpg`) and borderless **Clean Output Mode** (`Esc` to exit) for OBS, browsers, and ad-hoc local builds
-- **Windows (`MFCreateVirtualCamera` & Direct3D 11)**: Native C++ Direct3D 11 + HLSL DirectCompute (`D3DCompile`, hardware + WARP fallback), Media Foundation HDMI capture, dynamic `mfsensorgroup.dll` loading (`Windows 10/11` safe), and WPD probing
+- **Windows (Direct3D 11 & Local MJPEG Loopback)**: the Windows virtual camera is not available yet, so use the MJPEG stream in OBS (then OBS Virtual Camera for Zoom or Teams); native C++ Direct3D 11 + HLSL DirectCompute (`D3DCompile`, hardware + WARP fallback), Media Foundation HDMI capture, dynamic `mfsensorgroup.dll` loading (`Windows 10/11` safe), and WPD probing
 - **Studio UI & Auto-Updater**: Neutral dark theme matching `TruongPaper`, native macOS fullscreen and hover traffic-light glyphs, custom right-click context menu, draggable before/after LUT split wipe, auto-sleep sensor protection, and signed GitHub Releases auto-updates under **System › Updates**
 
 | Brand / Source | Interface & Protocol | Key Models | Status |
@@ -113,7 +113,8 @@ Download the latest installers from [GitHub Releases](https://github.com/iant409
 
 1. Download [TruongStream-Windows-Setup.exe](https://github.com/iant4093/TruongStream/releases/latest/download/TruongStream-Windows-Setup.exe) and run it.
 2. If SmartScreen appears, choose **More info › Run anyway**. The installer is not code-signed.
-3. Connect your camera via USB (in standard MTP/PTP mode—no Zadig driver replacement needed) and/or plug in an HDMI capture card.
+3. For a USB camera, install the WinUSB driver for it once with [Zadig](https://zadig.akeo.ie/): plug the camera in and switch it on, pick it in Zadig (Options › List All Devices if it is missing), choose **WinUSB** and click **Replace Driver**. HDMI capture cards need nothing extra.
+4. For OBS, Zoom or Teams, add the **Local MJPEG Stream** (`http://127.0.0.1:49210/stream.mjpeg`) to OBS as a Media or Browser Source, then start OBS Virtual Camera. The built-in Windows virtual camera is not available yet.
 
 Installed copies check GitHub Releases from **System › Updates**, display release notes, and install updates cleanly after closing active camera sessions and verifying the Minisign signature.
 
@@ -125,7 +126,7 @@ Installed copies check GitHub Releases from **System › Updates**, display rele
 | Interface | React 19, TypeScript, Vite, Zustand, lucide-react, `TruongPaper` neutral dark theme |
 | Core PTP & HDMI Engine | Rust (`rusb` / `libusb-1.0`, WPD `IPortableDevice`), `AVFoundation` (macOS) & `Media Foundation` `IMFSourceReader` (Windows), lock-free SPSC mailbox ring buffer |
 | GPU Media Pipeline | macOS `VideoToolbox` + `Metal` Compute (`MTLTextureType3D` + `IOSurface`), Windows native C++ `D3D11` + `HLSL` DirectCompute (`cs_5_0`) + `DXGI` |
-| Virtual Camera & Output | macOS `CoreMediaIO` (`CMIOExtension`), Windows `MFCreateVirtualCamera`, local HTTP MJPEG loopback (`127.0.0.1:49210`) |
+| Virtual Camera & Output | macOS `CoreMediaIO` (`CMIOExtension`), Windows virtual camera planned (use the MJPEG stream for now), local HTTP MJPEG loopback (`127.0.0.1:49210`) |
 | Delivery | GitHub Actions, macOS `.dmg`, Windows NSIS installer, signed auto-updates, SHA-256 checksums |
 
 ## Build locally

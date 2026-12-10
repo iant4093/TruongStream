@@ -439,7 +439,7 @@ public final class VideoToolboxLutPipeline {
         return (nv12Out, previewTex)
     }
 
-    fileprivate func encodePreviewJpeg(_ texture: MTLTexture) -> Data? {
+    fileprivate func encodePreviewJpeg(_ texture: MTLTexture, capWidth: Bool = true) -> Data? {
         let cs = CGColorSpaceCreateDeviceRGB()
         guard let rawCi = CIImage(mtlTexture: texture, options: [.colorSpace: cs]) else {
             return nil
@@ -448,7 +448,7 @@ public final class VideoToolboxLutPipeline {
         var img = rawCi
             .transformed(by: CGAffineTransform(scaleX: 1, y: -1))
             .transformed(by: CGAffineTransform(translationX: 0, y: CGFloat(texture.height)))
-        if texture.width > 1920 {
+        if capWidth && texture.width > 1920 {
             let previewScale = 1920.0 / CGFloat(texture.width)
             img = img.transformed(by: CGAffineTransform(scaleX: previewScale, y: previewScale))
         }
@@ -533,6 +533,7 @@ private func runPipelineExport(
     domMaxB: Float,
     wantNv12Bytes: Bool,
     wantPreviewJpeg: Bool,
+    wantFullJpeg: Bool,
     outWidth: UnsafeMutablePointer<UInt32>?,
     outHeight: UnsafeMutablePointer<UInt32>?,
     outIoSurfaceId: UnsafeMutablePointer<UInt32>?,
@@ -542,7 +543,9 @@ private func runPipelineExport(
     outUvPtr: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?,
     outUvLen: UnsafeMutablePointer<Int>?,
     outPreviewPtr: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?,
-    outPreviewLen: UnsafeMutablePointer<Int>?
+    outPreviewLen: UnsafeMutablePointer<Int>?,
+    outFullPtr: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?,
+    outFullLen: UnsafeMutablePointer<Int>?
 ) -> Bool {
     let srcW = CVPixelBufferGetWidth(srcBuffer)
     let srcH = CVPixelBufferGetHeight(srcBuffer)
@@ -610,6 +613,13 @@ private func runPipelineExport(
         allocCopy(jpegOut, outPtr: outPreviewPtr, outLen: outPreviewLen)
     }
 
+    // Full-size JPEG for the MJPEG feed only when someone is watching it and the
+    // preview above was scaled down; otherwise the preview already is full size.
+    if wantFullJpeg, result.previewTexture.width > 1920,
+       let fullOut = pipeline.encodePreviewJpeg(result.previewTexture, capWidth: false) {
+        allocCopy(fullOut, outPtr: outFullPtr, outLen: outFullLen)
+    }
+
     let elapsedMs = Float(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0
     outGpuMs?.pointee = elapsedMs
     return true
@@ -636,6 +646,7 @@ public func tsMacosPipelineProcessJpeg(
     _ domMaxB: Float,
     _ wantNv12Bytes: Bool,
     _ wantPreviewJpeg: Bool,
+    _ wantFullJpeg: Bool,
     _ outWidth: UnsafeMutablePointer<UInt32>?,
     _ outHeight: UnsafeMutablePointer<UInt32>?,
     _ outIoSurfaceId: UnsafeMutablePointer<UInt32>?,
@@ -645,7 +656,9 @@ public func tsMacosPipelineProcessJpeg(
     _ outUvPtr: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?,
     _ outUvLen: UnsafeMutablePointer<Int>?,
     _ outPreviewPtr: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?,
-    _ outPreviewLen: UnsafeMutablePointer<Int>?
+    _ outPreviewLen: UnsafeMutablePointer<Int>?,
+    _ outFullPtr: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?,
+    _ outFullLen: UnsafeMutablePointer<Int>?
 ) -> Bool {
     guard let ptr, let jpegPtr, jpegLen > 0 else { return false }
     let pipeline = Unmanaged<VideoToolboxLutPipeline>.fromOpaque(ptr).takeUnretainedValue()
@@ -678,6 +691,7 @@ public func tsMacosPipelineProcessJpeg(
         domMaxB: domMaxB,
         wantNv12Bytes: wantNv12Bytes,
         wantPreviewJpeg: wantPreviewJpeg,
+        wantFullJpeg: wantFullJpeg,
         outWidth: outWidth,
         outHeight: outHeight,
         outIoSurfaceId: outIoSurfaceId,
@@ -687,7 +701,9 @@ public func tsMacosPipelineProcessJpeg(
         outUvPtr: outUvPtr,
         outUvLen: outUvLen,
         outPreviewPtr: outPreviewPtr,
-        outPreviewLen: outPreviewLen
+        outPreviewLen: outPreviewLen,
+        outFullPtr: outFullPtr,
+        outFullLen: outFullLen
     )
 }
 
@@ -712,6 +728,7 @@ public func tsMacosPipelineProcessBgra(
     _ domMaxB: Float,
     _ wantNv12Bytes: Bool,
     _ wantPreviewJpeg: Bool,
+    _ wantFullJpeg: Bool,
     _ outWidth: UnsafeMutablePointer<UInt32>?,
     _ outHeight: UnsafeMutablePointer<UInt32>?,
     _ outIoSurfaceId: UnsafeMutablePointer<UInt32>?,
@@ -721,7 +738,9 @@ public func tsMacosPipelineProcessBgra(
     _ outUvPtr: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?,
     _ outUvLen: UnsafeMutablePointer<Int>?,
     _ outPreviewPtr: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?,
-    _ outPreviewLen: UnsafeMutablePointer<Int>?
+    _ outPreviewLen: UnsafeMutablePointer<Int>?,
+    _ outFullPtr: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?,
+    _ outFullLen: UnsafeMutablePointer<Int>?
 ) -> Bool {
     guard let ptr, let bgraPtr, srcWidth >= 2, srcHeight >= 2 else { return false }
     let pipeline = Unmanaged<VideoToolboxLutPipeline>.fromOpaque(ptr).takeUnretainedValue()
@@ -754,6 +773,7 @@ public func tsMacosPipelineProcessBgra(
         domMaxB: domMaxB,
         wantNv12Bytes: wantNv12Bytes,
         wantPreviewJpeg: wantPreviewJpeg,
+        wantFullJpeg: wantFullJpeg,
         outWidth: outWidth,
         outHeight: outHeight,
         outIoSurfaceId: outIoSurfaceId,
@@ -763,7 +783,9 @@ public func tsMacosPipelineProcessBgra(
         outUvPtr: outUvPtr,
         outUvLen: outUvLen,
         outPreviewPtr: outPreviewPtr,
-        outPreviewLen: outPreviewLen
+        outPreviewLen: outPreviewLen,
+        outFullPtr: outFullPtr,
+        outFullLen: outFullLen
     )
 }
 

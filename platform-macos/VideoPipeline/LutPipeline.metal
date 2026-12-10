@@ -75,7 +75,10 @@ kernel void apply_lut_and_convert_nv12(
         raw_rgb = clamp((raw_rgb + weight * (n + s + w + e)) / (1.0 + 4.0 * weight), 0.0, 1.0);
     }
     float3 lut_coord = (raw_rgb - u.domain_min) / max(u.domain_max - u.domain_min, float3(1e-5));
-    float3 lut_rgb = lut_3d.sample(linear_clamp, clamp(lut_coord, 0.0, 1.0)).rgb;
+    // Map 0..1 onto the first and last texel centers so hardware filtering matches the .cube grid.
+    float lut_n = float(max(lut_3d.get_width(), 2u));
+    float3 lut_texel = clamp(lut_coord, 0.0, 1.0) * ((lut_n - 1.0) / lut_n) + (0.5 / lut_n);
+    float3 lut_rgb = lut_3d.sample(linear_clamp, lut_texel).rgb;
     float3 graded = mix(raw_rgb, lut_rgb, clamp(u.intensity, 0.0, 1.0));
 
     out_bgra.write(float4(graded, 1.0), gid);

@@ -35,10 +35,14 @@ export const App: React.FC = () => {
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [isEdgeToEdge, setIsEdgeToEdge] = useState(false);
 
+  const restoreSavedSettings = useStreamStore((s) => s.restoreSavedSettings);
+
   useEffect(() => {
-    void refreshCameras();
-    void pollTelemetry();
-  }, [refreshCameras, pollTelemetry]);
+    void restoreSavedSettings().finally(() => {
+      void refreshCameras();
+      void pollTelemetry();
+    });
+  }, [restoreSavedSettings, refreshCameras, pollTelemetry]);
 
   useEffect(() => {
     let mounted = true;

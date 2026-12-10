@@ -251,6 +251,31 @@ pub fn discover_usb_cameras() -> anyhow::Result<Vec<DiscoveredCamera>> {
 
 /// Instantiates the appropriate live USB or HDMI [`CameraDriver`] for a [`DiscoveredCamera`].
 pub fn open_usb_driver(camera: &DiscoveredCamera) -> anyhow::Result<Box<dyn CameraDriver>> {
+    let opened = open_usb_driver_inner(camera);
+    if cfg!(windows) && camera.brand != CameraBrand::Hdmi {
+        return opened.map_err(windows_usb_driver_hint);
+    }
+    opened
+}
+
+/// Shown on Windows when libusb cannot open a camera that is still on Windows' own driver.
+pub const WINDOWS_USB_DRIVER_HINT: &str = "Windows is still using its built-in camera driver, so TruongStream can't open this camera over USB yet. Install the WinUSB driver for the camera with Zadig (see the README), then reconnect. HDMI capture cards are not affected.";
+
+fn windows_usb_driver_hint(err: anyhow::Error) -> anyhow::Error {
+    let usb_open_failed = err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<crate::ptp::PtpError>(),
+            Some(crate::ptp::PtpError::Usb(_))
+        ) || cause.downcast_ref::<rusb::Error>().is_some()
+    });
+    if usb_open_failed {
+        err.context(WINDOWS_USB_DRIVER_HINT)
+    } else {
+        err
+    }
+}
+
+fn open_usb_driver_inner(camera: &DiscoveredCamera) -> anyhow::Result<Box<dyn CameraDriver>> {
     let serial = Some(camera.serial_number.as_str());
     match camera.brand {
         CameraBrand::Canon => Ok(Box::new(canon::CanonDriver::open_usb(
@@ -382,8 +407,20 @@ pub struct CameraSessionWorker {
     ring_buffer: Arc<MailboxRingBuffer<LiveViewFrame>>,
     streaming: Arc<AtomicBool>,
     fps_cap: Arc<AtomicU32>,
+    stream_error: Arc<RwLock<Option<String>>>,
     join_handle: Option<JoinHandle<()>>,
 }
+
+/// How long Live View may fail without a single good frame before the worker gives up,
+/// so an unplugged or powered-off camera shows an error instead of a frozen picture.
+const LIVE_VIEW_FAILURE_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(5)
+};
+
+/// Shown when Live View stops because the camera stopped answering.
+pub const CAMERA_STOPPED_MESSAGE: &str = "The camera stopped sending video. Check that it is still plugged in, switched on and charged, then reconnect it.";
 
 impl CameraSessionWorker {
     /// Connects to `driver`, launches the dedicated USB worker thread, and returns its handle.
@@ -399,6 +436,8 @@ impl CameraSessionWorker {
         let streaming_clone = Arc::clone(&streaming);
         let fps_cap = Arc::new(AtomicU32::new(60));
         let fps_cap_clone = Arc::clone(&fps_cap);
+        let stream_error = Arc::new(RwLock::new(None));
+        let stream_error_clone = Arc::clone(&stream_error);
         let (tx, rx) = mpsc::channel::<WorkerCommand>();
 
         let join_handle = thread::Builder::new()
@@ -414,6 +453,7 @@ impl CameraSessionWorker {
                     ring_clone,
                     streaming_clone,
                     fps_cap_clone,
+                    stream_error_clone,
                 );
             })?;
 
@@ -423,6 +463,7 @@ impl CameraSessionWorker {
             ring_buffer,
             streaming,
             fps_cap,
+            stream_error,
             join_handle: Some(join_handle),
         })
     }
@@ -434,13 +475,24 @@ impl CameraSessionWorker {
         ring_buffer: Arc<MailboxRingBuffer<LiveViewFrame>>,
         streaming: Arc<AtomicBool>,
         fps_cap: Arc<AtomicU32>,
+        stream_error: Arc<RwLock<Option<String>>>,
     ) {
         let mut live_view_active = false;
+        let mut was_live_view_active = false;
+        let mut failing_since: Option<Instant> = None;
         let mut last_event_poll = Instant::now();
         let mut hdmi_target: HdmiTarget = None;
         let mut hdmi_stream: Option<Box<dyn hdmi::HdmiCaptureStream>> = None;
 
         loop {
+            if live_view_active && !was_live_view_active {
+                *stream_error.write() = None;
+            }
+            if !live_view_active {
+                failing_since = None;
+            }
+            was_live_view_active = live_view_active;
+
             // Drain all pending control commands before polling the next Live View frame.
             while let Ok(cmd) = rx.try_recv() {
                 if Self::handle_command(
@@ -465,10 +517,23 @@ impl CameraSessionWorker {
                 };
                 match frame_result {
                     Ok(frame) => {
+                        failing_since = None;
                         ring_buffer.push(frame);
                     }
                     Err(err) => {
                         debug!(?err, "live view frame poll transient error");
+                        let since = *failing_since.get_or_insert_with(Instant::now);
+                        if since.elapsed() >= LIVE_VIEW_FAILURE_TIMEOUT {
+                            warn!(?err, "live view failed for too long; stopping stream");
+                            if let Some(mut stream) = hdmi_stream.take() {
+                                stream.stop();
+                            }
+                            let _ = driver.stop_live_view();
+                            live_view_active = false;
+                            streaming.store(false, Ordering::Relaxed);
+                            *stream_error.write() = Some(CAMERA_STOPPED_MESSAGE.to_string());
+                            continue;
+                        }
                         thread::sleep(Duration::from_millis(8));
                     }
                 }
@@ -682,6 +747,11 @@ impl CameraSessionWorker {
         self.streaming.load(Ordering::Relaxed)
     }
 
+    /// Why Live View stopped by itself, if it did. Cleared when Live View starts again.
+    pub fn stream_error(&self) -> Option<String> {
+        self.stream_error.read().clone()
+    }
+
     pub fn set_fps_cap(&self, fps_cap: u32) {
         self.fps_cap.store(fps_cap.clamp(15, 60), Ordering::Relaxed);
     }
@@ -762,6 +832,101 @@ impl Drop for CameraSessionWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct DeadCameraDriver {
+        caps: CameraCapabilities,
+    }
+
+    impl CameraDriver for DeadCameraDriver {
+        fn brand(&self) -> CameraBrand {
+            CameraBrand::Canon
+        }
+        fn connect(&mut self) -> anyhow::Result<CameraCapabilities> {
+            Ok(self.caps.clone())
+        }
+        fn start_live_view(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn stop_live_view(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn next_frame(&mut self) -> anyhow::Result<LiveViewFrame> {
+            anyhow::bail!("USB error: no such device")
+        }
+        fn set_property(&mut self, _prop: CameraPropertyId, _raw: u32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn poll_events(&mut self) -> anyhow::Result<Vec<(CameraPropertyId, PropertyDescriptor)>> {
+            Ok(Vec::new())
+        }
+        fn trigger_autofocus(&mut self, _x: Option<f32>, _y: Option<f32>) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn drive_manual_focus(&mut self, _step: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn capabilities(&self) -> &CameraCapabilities {
+            &self.caps
+        }
+        fn disconnect(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn live_view_stops_with_error_when_camera_goes_silent() {
+        let caps = CameraCapabilities {
+            brand: CameraBrand::Canon,
+            camera_model: String::from("Test"),
+            lens_model: String::new(),
+            firmware_version: String::new(),
+            serial_number: String::new(),
+            battery_percent: None,
+            exposure_mode: String::new(),
+            manual_mode_active: true,
+            properties: HashMap::new(),
+            supports_autofocus: false,
+            supports_touch_autofocus: false,
+            supports_manual_focus_drive: false,
+        };
+        let ring = Arc::new(MailboxRingBuffer::new(2));
+        let mut worker =
+            CameraSessionWorker::start(Box::new(DeadCameraDriver { caps }), ring).unwrap();
+        worker.start_live_view().unwrap();
+        assert!(worker.is_streaming());
+        assert!(worker.stream_error().is_none());
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while worker.is_streaming() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!worker.is_streaming());
+        assert_eq!(
+            worker.stream_error().as_deref(),
+            Some(CAMERA_STOPPED_MESSAGE)
+        );
+
+        // Starting again clears the old error until the camera fails again.
+        worker.start_live_view().unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert!(worker.stream_error().is_none());
+        worker.shutdown();
+    }
+
+    #[test]
+    fn windows_hint_wraps_usb_open_failures_only() {
+        let usb = anyhow::Error::from(crate::ptp::PtpError::Usb(rusb::Error::NotSupported));
+        assert_eq!(
+            windows_usb_driver_hint(usb).to_string(),
+            WINDOWS_USB_DRIVER_HINT
+        );
+
+        let other = anyhow::anyhow!("Sony SDIO_Connect phase 1 failed");
+        assert_eq!(
+            windows_usb_driver_hint(other).to_string(),
+            "Sony SDIO_Connect phase 1 failed"
+        );
+    }
 
     #[test]
     fn extracts_embedded_jpeg_and_reads_sof_dimensions() {

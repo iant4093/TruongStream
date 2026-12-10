@@ -16,6 +16,8 @@ use truongstream_core::drivers::hdmi::{
     register_hdmi_provider, HdmiCaptureProvider, HdmiCaptureStream, HdmiDeviceInfo,
 };
 use truongstream_core::drivers::{FramePixelFormat, LiveViewFrame};
+#[cfg(target_os = "windows")]
+use truongstream_core::lut::{encode_rgb_jpeg, PREVIEW_MAX_WIDTH};
 use truongstream_core::lut::{
     process_jpeg_with_lut, process_live_frame_with_lut, BuiltinLutPreset, CubeLut,
     LutRenderSettings, ProcessedFrame, VirtualCamStatus,
@@ -102,6 +104,8 @@ mod ffi {
         pub fn ts_win_free_cstr(ptr: *mut c_char);
 
         pub fn ts_win_vcam_create() -> *mut std::ffi::c_void;
+        // Kept for when the Windows virtual camera is wired up; unused until then.
+        #[allow(dead_code)]
         pub fn ts_win_vcam_start(ptr: *mut std::ffi::c_void) -> bool;
         pub fn ts_win_vcam_stop(ptr: *mut std::ffi::c_void);
         pub fn ts_win_vcam_destroy(ptr: *mut std::ffi::c_void);
@@ -122,31 +126,6 @@ unsafe fn take_c_vec(ptr: *mut u8, len: usize) -> Vec<u8> {
     let vec = slice.to_vec();
     ffi::ts_win_free_buffer(ptr);
     vec
-}
-
-#[cfg(target_os = "windows")]
-fn encode_preview_jpeg_from_rgb(rgb: &[u8], width: u32, height: u32) -> anyhow::Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(65_536);
-    let mut cursor = std::io::Cursor::new(&mut out);
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cursor, 86);
-    if width > 1920 {
-        let prev_w = 1920u32;
-        let prev_h = ((height as u64 * prev_w as u64) / width as u64).max(2) as u32 & !1;
-        let mut downscaled = vec![0u8; (prev_w * prev_h * 3) as usize];
-        for py in 0..prev_h {
-            let sy = ((py as u64 * height as u64) / prev_h as u64) as u32;
-            for px in 0..prev_w {
-                let sx = ((px as u64 * width as u64) / prev_w as u64) as u32;
-                let s = ((sy * width + sx) * 3) as usize;
-                let d = ((py * prev_w + px) * 3) as usize;
-                downscaled[d..d + 3].copy_from_slice(&rgb[s..s + 3]);
-            }
-        }
-        encoder.encode(&downscaled, prev_w, prev_h, image::ExtendedColorType::Rgb8)?;
-    } else {
-        encoder.encode(rgb, width, height, image::ExtendedColorType::Rgb8)?;
-    }
-    Ok(out)
 }
 
 #[cfg(target_os = "windows")]
@@ -264,7 +243,16 @@ impl NativeD3D11Pipeline {
         let uv_plane = unsafe { take_c_vec(out_uv_ptr, out_uv_len) };
         let rgb_bytes = unsafe { take_c_vec(out_rgb_ptr, out_rgb_len) };
         let preview_jpeg = if want_preview_jpeg && !rgb_bytes.is_empty() {
-            encode_preview_jpeg_from_rgb(&rgb_bytes, out_w, out_h).ok()?
+            encode_rgb_jpeg(&rgb_bytes, out_w, out_h, PREVIEW_MAX_WIDTH).ok()?
+        } else {
+            Vec::new()
+        };
+        let full_jpeg = if want_preview_jpeg
+            && settings.full_res_jpeg
+            && out_w > PREVIEW_MAX_WIDTH
+            && !rgb_bytes.is_empty()
+        {
+            encode_rgb_jpeg(&rgb_bytes, out_w, out_h, 0).ok()?
         } else {
             Vec::new()
         };
@@ -276,6 +264,7 @@ impl NativeD3D11Pipeline {
             y_plane,
             uv_plane,
             preview_jpeg,
+            full_jpeg,
             pipeline_ms: out_gpu_ms,
         })
     }
@@ -691,16 +680,12 @@ impl WindowsVirtualCamSink {
         }
     }
 
+    /// Records the requested output size. The Media Foundation virtual camera is not started:
+    /// its media source is not registered yet, so it would appear in Zoom or Teams with no
+    /// picture. The status stays inactive and points people to the MJPEG feed instead.
     pub fn start(&self, width: u32, height: u32, fps: u32) {
         *self.resolution.write() = (width, height, fps);
-        self.active.store(true, Ordering::Relaxed);
-        #[cfg(target_os = "windows")]
-        {
-            let handle = self.native.lock();
-            if !handle.ptr.is_null() {
-                let _ = unsafe { ffi::ts_win_vcam_start(handle.ptr) };
-            }
-        }
+        self.active.store(false, Ordering::Relaxed);
     }
 
     pub fn stop(&self) {
@@ -723,6 +708,9 @@ impl WindowsVirtualCamSink {
         self.consumers.load(Ordering::Relaxed)
     }
 
+    /// The Windows virtual camera isn't wired up yet, so only MJPEG clients count.
+    pub fn poll_consumers(&self) {}
+
     pub fn publish_surface(&self, surface_id: u32, _width: u32, _height: u32, _sequence: u64) {
         self.last_surface_id.store(surface_id, Ordering::Relaxed);
     }
@@ -736,7 +724,7 @@ impl WindowsVirtualCamSink {
         VirtualCamStatus {
             active: self.active.load(Ordering::Relaxed),
             device_name: String::from("TruongStream Virtual Camera"),
-            backend: String::from("Media Foundation (MFCreateVirtualCamera)"),
+            backend: String::from("Not available on Windows yet (use the MJPEG feed)"),
             consumer_count: self.consumer_count(),
             output_width,
             output_height,
@@ -745,9 +733,8 @@ impl WindowsVirtualCamSink {
     }
 
     pub fn activate_camera_extension(&self) -> String {
-        let wpd_count = probe_wpd_camera_count();
-        format!(
-            "Windows Media Foundation virtual camera uses MFCreateVirtualCamera (WPD/PTP camera interfaces detected: {wpd_count}). For OBS / browser capture on any Windows 10/11 system, you can also use http://127.0.0.1:49210/stream.mjpeg or Clean Output Mode."
+        String::from(
+            "The TruongStream virtual camera isn't available on Windows yet. In OBS, add a Browser or Media Source with http://127.0.0.1:49210/stream.mjpeg, then use OBS Virtual Camera for Zoom or Teams.",
         )
     }
 }
@@ -801,11 +788,11 @@ mod tests {
     }
 
     #[test]
-    fn virtual_cam_reports_media_foundation_status() {
+    fn virtual_cam_reports_inactive_until_windows_support_lands() {
         let sink = WindowsVirtualCamSink::new();
         sink.start(3840, 2160, 30);
         let status = sink.status();
-        assert!(status.active);
+        assert!(!status.active);
         assert_eq!(status.output_width, 3840);
         assert_eq!(status.output_height, 2160);
         assert_eq!(status.fps_cap, 30);
