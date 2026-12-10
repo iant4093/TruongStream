@@ -497,8 +497,7 @@ pub struct LutRenderSettings {
     pub output_height: u32,
     /// Also encode a JPEG at full output size when it is wider than the 1920-wide preview,
     /// so the local MJPEG feed keeps 4K detail while the in-app preview stays light.
-    /// Only the macOS GPU path honours this: a 4K JPEG encoded on the CPU takes about
-    /// 100 ms, which would drop the whole feed to a few frames per second.
+    /// The macOS and Windows GPU paths honour this; the plain CPU fallback skips it.
     #[serde(default)]
     pub full_res_jpeg: bool,
 }
