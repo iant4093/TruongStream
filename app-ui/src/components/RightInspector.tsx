@@ -443,7 +443,7 @@ export const RightInspector: React.FC = () => {
 
               <ToggleRow
                 label="Auto-Sleep Sensor Protection"
-                description="Pause EVF streaming when virtual cam has 0 consumers"
+                description="Pause the camera feed after 30 s when the window is hidden and nothing is using the virtual camera or MJPEG stream"
                 checked={systemConfig.autoSleepSensor}
                 onChange={(autoSleepSensor) => void updateSystemConfig({ autoSleepSensor })}
               />

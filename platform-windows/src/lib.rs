@@ -247,16 +247,6 @@ impl NativeD3D11Pipeline {
         } else {
             Vec::new()
         };
-        let full_jpeg = if want_preview_jpeg
-            && settings.full_res_jpeg
-            && out_w > PREVIEW_MAX_WIDTH
-            && !rgb_bytes.is_empty()
-        {
-            encode_rgb_jpeg(&rgb_bytes, out_w, out_h, 0).ok()?
-        } else {
-            Vec::new()
-        };
-
         Some(ProcessedFrame {
             width: out_w,
             height: out_h,
@@ -264,7 +254,9 @@ impl NativeD3D11Pipeline {
             y_plane,
             uv_plane,
             preview_jpeg,
-            full_jpeg,
+            // A full-size 4K JPEG on the CPU costs ~100 ms and would make the MJPEG feed
+            // stutter, so Windows keeps the smooth 1080p feed.
+            full_jpeg: Vec::new(),
             pipeline_ms: out_gpu_ms,
         })
     }
