@@ -700,7 +700,9 @@ fn set_split_preview(enabled: bool, state: State<'_, Arc<AppState>>) {
     state.split_preview.store(enabled, Ordering::Relaxed);
 }
 
-#[tauri::command]
+// Runs off the UI thread: it waits on the camera session lock, which a slow
+// camera command can hold for a moment, and that must not freeze the window.
+#[tauri::command(async)]
 fn set_system_config(
     resolution: String,
     fps_cap: u32,
@@ -721,7 +723,9 @@ fn set_system_config(
     next
 }
 
-#[tauri::command]
+// Runs off the UI thread: it waits on the camera session lock, which a slow
+// camera command can hold for a moment, and that must not freeze the window.
+#[tauri::command(async)]
 fn get_telemetry(state: State<'_, Arc<AppState>>) -> PipelineTelemetry {
     let session_guard = state.session.lock();
     let connected = session_guard.is_some();
