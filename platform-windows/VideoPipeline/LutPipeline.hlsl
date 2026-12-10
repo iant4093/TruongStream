@@ -69,7 +69,14 @@ void CSMain(uint3 gid : SV_DispatchThreadID) {
     }
 
     float3 lutCoord = saturate((rawRgb - DomainMin) / max(DomainMax - DomainMin, float3(1e-5, 1e-5, 1e-5)));
-    float3 lutRgb = Lut3D.SampleLevel(LinearClamp, lutCoord, 0).rgb;
+    // Map 0..1 onto the first and last texel centers so hardware filtering matches the .cube grid.
+    uint lutW = 0;
+    uint lutH = 0;
+    uint lutD = 0;
+    Lut3D.GetDimensions(lutW, lutH, lutD);
+    float lutN = (float)max(lutW, 2u);
+    float3 lutTexel = lutCoord * ((lutN - 1.0) / lutN) + (0.5 / lutN);
+    float3 lutRgb = Lut3D.SampleLevel(LinearClamp, lutTexel, 0).rgb;
     float3 graded = lerp(rawRgb, lutRgb, saturate(Intensity));
 
     OutPreview[gid.xy] = float4(graded, 1.0);

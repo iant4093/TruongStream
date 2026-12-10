@@ -83,7 +83,8 @@ export interface FramePayload {
   sequence: number;
   latencyMs: number;
   fps: number;
-  capabilities: CameraCapabilities;
+  /** Only present when the camera's settings changed since the previous frame. */
+  capabilities: CameraCapabilities | null;
 }
 
 export interface PipelineTelemetry {
@@ -108,4 +109,6 @@ export interface PipelineTelemetry {
   virtualCam: VirtualCamStatus;
   systemConfig: SystemConfig;
   activeLut: LutSummary;
+  sensorSleeping: boolean;
+  streamError: string | null;
 }

@@ -229,20 +229,6 @@ impl HdmiDriver {
             requested_fps: req_fps,
         })
     }
-
-    pub fn set_capture_format(&mut self, width: u32, height: u32, fps: u32) -> anyhow::Result<()> {
-        let w = if width >= 3840 { 3840 } else { 1920 };
-        let h = if height >= 2160 { 2160 } else { 1080 };
-        let f = fps.clamp(15, 60);
-        self.requested_width = w;
-        self.requested_height = h;
-        self.requested_fps = f;
-        self.capabilities.firmware_version = format!("{w}×{h} @ {f} fps");
-        if let Some(ref mut stream) = self.stream {
-            stream.set_format(w, h, f)?;
-        }
-        Ok(())
-    }
 }
 
 impl CameraDriver for HdmiDriver {
@@ -327,6 +313,20 @@ impl CameraDriver for HdmiDriver {
 
     fn drive_manual_focus(&mut self, _step: i32) -> anyhow::Result<()> {
         anyhow::bail!("Focus drive requires a simultaneous USB PTP connection to the camera body")
+    }
+
+    fn set_capture_format(&mut self, width: u32, height: u32, fps: u32) -> anyhow::Result<()> {
+        let w = if width >= 3840 { 3840 } else { 1920 };
+        let h = if height >= 2160 { 2160 } else { 1080 };
+        let f = fps.clamp(15, 60);
+        self.requested_width = w;
+        self.requested_height = h;
+        self.requested_fps = f;
+        self.capabilities.firmware_version = format!("{w}×{h} @ {f} fps");
+        if let Some(ref mut stream) = self.stream {
+            stream.set_format(w, h, f)?;
+        }
+        Ok(())
     }
 
     fn capabilities(&self) -> &CameraCapabilities {

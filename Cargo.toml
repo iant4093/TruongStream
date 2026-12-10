@@ -27,6 +27,7 @@ parking_lot = "0.12"
 bytemuck = { version = "1.20", features = ["derive"] }
 cc = "1.2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+jpeg-encoder = { version = "0.7", features = ["simd"] }
 base64 = "0.22"
 libc = "0.2"
 ctrlc = "3.4"

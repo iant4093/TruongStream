@@ -27,11 +27,12 @@ pub mod sony_opcode {
 pub mod sony_prop {
     pub const WHITE_BALANCE: u16 = 0x5005;
     pub const EXPOSURE_COMPENSATION: u16 = 0x5010;
-    pub const ISO: u16 = 0xD20D;
-    pub const SHUTTER_SPEED: u16 = 0xD20E;
-    pub const APERTURE: u16 = 0xD20F;
-    pub const COLOR_TEMPERATURE: u16 = 0xD21C;
-    pub const FOCUS_MODE: u16 = 0xD21D;
+    // Codes follow libgphoto2's Sony table: 0xD20E and 0xD21C are not exposure controls.
+    pub const SHUTTER_SPEED: u16 = 0xD20D;
+    pub const COLOR_TEMPERATURE: u16 = 0xD20F;
+    pub const ISO: u16 = 0xD21E;
+    pub const APERTURE: u16 = 0x5007;
+    pub const FOCUS_MODE: u16 = 0x500A;
     pub const AF_SHUTTER_HALF_PRESS: u16 = 0xD2C1;
     pub const MANUAL_FOCUS_STEP: u16 = 0xD2D1;
     pub const LIVE_VIEW_OBJECT_HANDLE: u32 = 0xFFFF_C002;
@@ -438,7 +439,7 @@ mod tests {
         mock.push_ok(Vec::new()); // SDIO_GetExtDeviceInfo
         mock.push_ok(Vec::new()); // SDIO_Connect(3)
 
-        // Build Sony GetAllExtDevicePropInfo table with 1 ISO property (0xD20D, u32)
+        // Build Sony GetAllExtDevicePropInfo table with 1 ISO property (0xD21E, u32)
         let mut table = Vec::new();
         table.extend_from_slice(&1u32.to_le_bytes()); // count
         table.extend_from_slice(&0u32.to_le_bytes()); // reserved

@@ -1,18 +1,18 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, RunEvent, State};
-use tracing::info;
+use tracing::{info, warn};
 use truongstream_core::drivers::{
     discover_usb_cameras, open_usb_driver, CameraBrand, CameraCapabilities, CameraPropertyId,
     CameraSessionWorker, DiscoveredCamera, FramePixelFormat, LiveViewFrame,
 };
 use truongstream_core::lut::{
-    BuiltinLutPreset, CubeLut, LutRenderSettings, LutSummary, VirtualCamStatus,
+    BuiltinLutPreset, CubeLut, LutRenderSettings, LutSummary, VirtualCamStatus, PREVIEW_MAX_WIDTH,
 };
 use truongstream_core::ring_buffer::MailboxRingBuffer;
 
@@ -56,7 +56,9 @@ pub struct FramePayload {
     pub sequence: u64,
     pub latency_ms: f32,
     pub fps: f32,
-    pub capabilities: CameraCapabilities,
+    /// Only sent when the camera's settings changed since the last frame, so the UI
+    /// doesn't re-render every control on every frame.
+    pub capabilities: Option<CameraCapabilities>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,6 +85,10 @@ pub struct PipelineTelemetry {
     pub virtual_cam: VirtualCamStatus,
     pub system_config: SystemConfig,
     pub active_lut: LutSummary,
+    /// True while Auto-Sleep has paused the camera's live view to save its battery.
+    pub sensor_sleeping: bool,
+    /// Why live view stopped on its own (for example the camera was unplugged).
+    pub stream_error: Option<String>,
 }
 
 struct FpsMeter {
@@ -120,6 +126,21 @@ impl FpsMeter {
 }
 
 const MJPEG_STREAM_URL: &str = "http://127.0.0.1:49210/stream.mjpeg";
+/// How long the window must be hidden with nobody watching before Auto-Sleep pauses live view.
+const AUTO_SLEEP_AFTER: Duration = Duration::from_secs(30);
+
+/// The newest processed frame, kept for the UI to pick up whenever it next asks.
+struct PreviewFrame {
+    sequence: u64,
+    graded_jpeg: Vec<u8>,
+    ungraded_jpeg: Option<Vec<u8>>,
+    width: u32,
+    height: u32,
+    source_width: u32,
+    source_height: u32,
+    latency_ms: f32,
+    fps: f32,
+}
 
 pub struct AppState {
     session: Mutex<Option<CameraSessionWorker>>,
@@ -142,6 +163,10 @@ pub struct AppState {
     latest_jpeg: Arc<RwLock<Vec<u8>>>,
     frame_tx: tokio::sync::watch::Sender<u64>,
     mjpeg_clients: Arc<AtomicU32>,
+    latest_preview: Mutex<Option<Arc<PreviewFrame>>>,
+    ui_sequence: AtomicU64,
+    last_caps_sent: Mutex<Option<CameraCapabilities>>,
+    sensor_sleeping: AtomicBool,
 }
 
 fn resolution_dimensions(res: &str) -> (u32, u32) {
@@ -186,6 +211,10 @@ impl Default for AppState {
             latest_jpeg: Arc::new(RwLock::new(Vec::new())),
             frame_tx,
             mjpeg_clients: Arc::new(AtomicU32::new(0)),
+            latest_preview: Mutex::new(None),
+            ui_sequence: AtomicU64::new(u64::MAX),
+            last_caps_sent: Mutex::new(None),
+            sensor_sleeping: AtomicBool::new(false),
         }
     }
 }
@@ -202,6 +231,184 @@ impl AppState {
         *self.last_source_format.lock() = String::from("USB PTP MJPEG");
         self.latest_jpeg.write().clear();
         self.fps_meter.lock().reset();
+        self.clear_frame_state();
+    }
+
+    fn clear_frame_state(&self) {
+        *self.latest_preview.lock() = None;
+        self.ui_sequence.store(u64::MAX, Ordering::Relaxed);
+        *self.last_caps_sent.lock() = None;
+        self.sensor_sleeping.store(false, Ordering::Relaxed);
+    }
+
+    /// Pulls the newest camera frame, grades it and hands it to every output (virtual
+    /// camera, MJPEG feed, UI preview). Runs on its own thread so OBS and Zoom keep
+    /// getting frames while the window is minimized or hidden.
+    fn process_next_frame(&self) -> anyhow::Result<bool> {
+        let Some(ring) = self.ring_buffer.lock().clone() else {
+            return Ok(false);
+        };
+        let Some(frame) = ring.pop_latest() else {
+            return Ok(false);
+        };
+
+        // A full-size JPEG only helps the MJPEG feed when the source really is bigger
+        // than the 1080p preview (HDMI at 4K); USB live view never is.
+        let want_full_jpeg =
+            self.mjpeg_clients.load(Ordering::Relaxed) > 0 && frame.width > PREVIEW_MAX_WIDTH;
+        let mut settings = self.gpu_pipeline.settings();
+        if settings.full_res_jpeg != want_full_jpeg {
+            settings.full_res_jpeg = want_full_jpeg;
+            self.gpu_pipeline.set_settings(settings);
+        }
+
+        let processed = self.gpu_pipeline.process_live_frame(&frame, false)?;
+
+        // The camera may have been disconnected or swapped while this frame was being
+        // graded; don't let a stale frame land on the outputs after that.
+        let still_current = self
+            .ring_buffer
+            .lock()
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &ring));
+        if !still_current {
+            return Ok(false);
+        }
+
+        *self.last_source_format.lock() =
+            String::from(if frame.pixel_format == FramePixelFormat::Jpeg {
+                "USB PTP MJPEG"
+            } else {
+                "Uncompressed HDMI"
+            });
+
+        self.virtual_cam.publish_surface(
+            processed.iosurface_id,
+            processed.width,
+            processed.height,
+            frame.sequence,
+        );
+
+        let fps = self.fps_meter.lock().tick();
+        let total_latency = frame.usb_transfer_ms + processed.pipeline_ms;
+
+        *self.last_dims.lock() = (processed.width, processed.height);
+        let (source_width, source_height) = if frame.width > 0 && frame.height > 0 {
+            *self.last_source_dims.lock() = (frame.width, frame.height);
+            (frame.width, frame.height)
+        } else {
+            *self.last_source_dims.lock()
+        };
+        self.last_usb_ms_bits
+            .store(frame.usb_transfer_ms.to_bits(), Ordering::Relaxed);
+        self.last_gpu_ms_bits
+            .store(processed.pipeline_ms.to_bits(), Ordering::Relaxed);
+        self.last_total_ms_bits
+            .store(total_latency.to_bits(), Ordering::Relaxed);
+        self.last_seq.store(frame.sequence, Ordering::Relaxed);
+
+        let graded_jpeg = if processed.preview_jpeg.is_empty() {
+            frame.jpeg_bytes.clone()
+        } else {
+            processed.preview_jpeg
+        };
+        *self.latest_jpeg.write() = if processed.full_jpeg.is_empty() {
+            graded_jpeg.clone()
+        } else {
+            processed.full_jpeg
+        };
+        let _ = self.frame_tx.send(frame.sequence);
+
+        let ungraded_jpeg = if self.split_preview.load(Ordering::Relaxed) {
+            Some(
+                self.gpu_pipeline
+                    .process_ungraded_live_preview(&frame)
+                    .unwrap_or_else(|_| graded_jpeg.clone()),
+            )
+        } else {
+            None
+        };
+
+        *self.latest_preview.lock() = Some(Arc::new(PreviewFrame {
+            sequence: frame.sequence,
+            graded_jpeg,
+            ungraded_jpeg,
+            width: processed.width,
+            height: processed.height,
+            source_width,
+            source_height,
+            latency_ms: total_latency,
+            fps,
+        }));
+        Ok(true)
+    }
+
+    fn worker_streaming(&self) -> bool {
+        self.session
+            .lock()
+            .as_ref()
+            .is_some_and(|w| w.is_streaming())
+    }
+
+    fn consumer_count(&self) -> u32 {
+        self.virtual_cam
+            .consumer_count()
+            .max(self.mjpeg_clients.load(Ordering::Relaxed))
+    }
+
+    /// Auto-Sleep: pause the camera's live view when the window is hidden and nothing
+    /// (virtual camera or MJPEG feed) is watching, and resume as soon as either changes.
+    fn update_auto_sleep(&self, window_hidden: bool, idle_since: &mut Option<Instant>) {
+        let enabled = self.system_config.read().auto_sleep_sensor;
+        self.virtual_cam.poll_consumers();
+        let watched = self.consumer_count() > 0;
+
+        if self.sensor_sleeping.load(Ordering::Relaxed) {
+            *idle_since = None;
+            if !enabled || !window_hidden || watched {
+                self.wake_sensor();
+            }
+            return;
+        }
+
+        if !enabled || !window_hidden || watched || !self.worker_streaming() {
+            *idle_since = None;
+            return;
+        }
+        let since = idle_since.get_or_insert_with(Instant::now);
+        if since.elapsed() >= AUTO_SLEEP_AFTER {
+            *idle_since = None;
+            let guard = self.session.lock();
+            if let Some(worker) = guard.as_ref() {
+                if worker.stop_live_view().is_ok() {
+                    self.sensor_sleeping.store(true, Ordering::Relaxed);
+                    self.fps_meter.lock().reset();
+                    info!("auto-sleep paused live view (window hidden, no viewers)");
+                }
+            }
+        }
+    }
+
+    fn wake_sensor(&self) {
+        self.sensor_sleeping.store(false, Ordering::Relaxed);
+        let started = {
+            let guard = self.session.lock();
+            match guard.as_ref() {
+                Some(worker) => match worker.start_live_view() {
+                    Ok(()) => true,
+                    Err(err) => {
+                        warn!(error = %err, "auto-sleep could not resume live view");
+                        false
+                    }
+                },
+                None => false,
+            }
+        };
+        if started {
+            let cfg = self.system_config.read().clone();
+            self.apply_resolution_to_sink(&cfg);
+            info!("auto-sleep resumed live view");
+        }
     }
 
     fn apply_resolution_to_sink(&self, cfg: &SystemConfig) {
@@ -302,6 +509,7 @@ async fn start_stream(state: State<'_, Arc<AppState>>) -> Result<(), String> {
                 .ok_or_else(|| "No camera connected".to_string())?;
             worker.start_live_view().map_err(|e| e.to_string())?;
         }
+        app.sensor_sleeping.store(false, Ordering::Relaxed);
         let cfg = app.system_config.read().clone();
         app.apply_resolution_to_sink(&cfg);
         Ok(())
@@ -319,6 +527,7 @@ async fn stop_stream(state: State<'_, Arc<AppState>>) -> Result<(), String> {
             worker.stop_live_view().map_err(|e| e.to_string())?;
         }
         drop(guard);
+        app.sensor_sleeping.store(false, Ordering::Relaxed);
         app.virtual_cam.stop();
         app.fps_meter.lock().reset();
         Ok(())
@@ -331,93 +540,45 @@ async fn stop_stream(state: State<'_, Arc<AppState>>) -> Result<(), String> {
 async fn get_latest_frame(state: State<'_, Arc<AppState>>) -> Result<Option<FramePayload>, String> {
     let app = Arc::clone(&state);
     tokio::task::spawn_blocking(move || {
-        let ring_opt = app.ring_buffer.lock().clone();
-        let Some(ring) = ring_opt else {
+        let Some(preview) = app.latest_preview.lock().clone() else {
             return Ok(None);
         };
-
-        let Some(frame) = ring.pop_latest() else {
+        if app.ui_sequence.swap(preview.sequence, Ordering::Relaxed) == preview.sequence {
             return Ok(None);
-        };
+        }
 
-        let caps = {
+        let capabilities = {
             let guard = app.session.lock();
             let Some(worker) = guard.as_ref() else {
                 return Ok(None);
             };
-            worker.capabilities()
-        };
-
-        let need_nv12 = app.virtual_cam.consumer_count() > 0;
-        let processed = app
-            .gpu_pipeline
-            .process_live_frame(&frame, need_nv12)
-            .map_err(|e| e.to_string())?;
-
-        *app.last_source_format.lock() =
-            String::from(if frame.pixel_format == FramePixelFormat::Jpeg {
-                "USB PTP MJPEG"
+            let caps = worker.capabilities();
+            let mut last = app.last_caps_sent.lock();
+            if last.as_ref() == Some(&caps) {
+                None
             } else {
-                "Uncompressed HDMI"
-            });
-
-        app.virtual_cam.publish_surface(
-            processed.iosurface_id,
-            processed.width,
-            processed.height,
-            frame.sequence,
-        );
-
-        let fps = app.fps_meter.lock().tick();
-        let total_latency = frame.usb_transfer_ms + processed.pipeline_ms;
-
-        *app.last_dims.lock() = (processed.width, processed.height);
-        let (source_width, source_height) = if frame.width > 0 && frame.height > 0 {
-            *app.last_source_dims.lock() = (frame.width, frame.height);
-            (frame.width, frame.height)
-        } else {
-            *app.last_source_dims.lock()
-        };
-        app.last_usb_ms_bits
-            .store(frame.usb_transfer_ms.to_bits(), Ordering::Relaxed);
-        app.last_gpu_ms_bits
-            .store(processed.pipeline_ms.to_bits(), Ordering::Relaxed);
-        app.last_total_ms_bits
-            .store(total_latency.to_bits(), Ordering::Relaxed);
-        app.last_seq.store(frame.sequence, Ordering::Relaxed);
-
-        let preview_bytes = if processed.preview_jpeg.is_empty() {
-            &frame.jpeg_bytes
-        } else {
-            &processed.preview_jpeg
-        };
-        *app.latest_jpeg.write() = preview_bytes.to_vec();
-        let _ = app.frame_tx.send(frame.sequence);
-        let graded_data_url = format!("data:image/jpeg;base64,{}", B64.encode(preview_bytes));
-        let ungraded_data_url = if app.split_preview.load(Ordering::Relaxed) {
-            let ungraded_bytes = app
-                .gpu_pipeline
-                .process_ungraded_live_preview(&frame)
-                .unwrap_or_else(|_| preview_bytes.to_vec());
-            Some(format!(
-                "data:image/jpeg;base64,{}",
-                B64.encode(&ungraded_bytes)
-            ))
-        } else {
-            None
+                *last = Some(caps.clone());
+                Some(caps)
+            }
         };
 
         Ok(Some(FramePayload {
-            graded_data_url,
-            ungraded_data_url,
-            width: processed.width,
-            height: processed.height,
-            source_width,
-            source_height,
-            sequence: frame.sequence,
-            latency_ms: total_latency,
-            fps,
-            capabilities: caps,
+            graded_data_url: format!(
+                "data:image/jpeg;base64,{}",
+                B64.encode(&preview.graded_jpeg)
+            ),
+            ungraded_data_url: preview
+                .ungraded_jpeg
+                .as_ref()
+                .map(|bytes| format!("data:image/jpeg;base64,{}", B64.encode(bytes))),
+            width: preview.width,
+            height: preview.height,
+            source_width: preview.source_width,
+            source_height: preview.source_height,
+            sequence: preview.sequence,
+            latency_ms: preview.latency_ms,
+            fps: preview.fps,
+            capabilities,
         }))
     })
     .await
@@ -508,12 +669,30 @@ async fn set_lut_config(
             crop_zoom: crop.clamp(1.0, 2.0),
             output_width,
             output_height,
+            ..app.gpu_pipeline.settings()
         });
         *app.active_lut_summary.write() = summary.clone();
         Ok(summary)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Applies slider and toggle changes without re-sending or re-parsing the LUT itself.
+#[tauri::command]
+fn set_lut_settings(
+    intensity: f32,
+    mirror: bool,
+    flip: bool,
+    crop: f32,
+    state: State<'_, Arc<AppState>>,
+) {
+    let mut settings = state.gpu_pipeline.settings();
+    settings.intensity = intensity.clamp(0.0, 1.0);
+    settings.mirror_horizontal = mirror;
+    settings.flip_vertical = flip;
+    settings.crop_zoom = crop.clamp(1.0, 2.0);
+    state.gpu_pipeline.set_settings(settings);
 }
 
 #[tauri::command]
@@ -546,7 +725,9 @@ fn set_system_config(
 fn get_telemetry(state: State<'_, Arc<AppState>>) -> PipelineTelemetry {
     let session_guard = state.session.lock();
     let connected = session_guard.is_some();
-    let streaming = session_guard.as_ref().is_some_and(|w| w.is_streaming());
+    let sensor_sleeping = state.sensor_sleeping.load(Ordering::Relaxed);
+    let streaming = sensor_sleeping || session_guard.as_ref().is_some_and(|w| w.is_streaming());
+    let stream_error = session_guard.as_ref().and_then(|w| w.stream_error());
     drop(session_guard);
 
     let ring_stats = state
@@ -580,6 +761,8 @@ fn get_telemetry(state: State<'_, Arc<AppState>>) -> PipelineTelemetry {
         virtual_cam: state.virtual_cam.status(),
         system_config: state.system_config.read().clone(),
         active_lut: state.active_lut_summary.read().clone(),
+        sensor_sleeping,
+        stream_error,
     }
 }
 
@@ -665,6 +848,53 @@ async fn runtime_shutdown_for_update(state: State<'_, Arc<AppState>>) -> Result<
     .await
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+fn window_hidden(handle: &tauri::AppHandle) -> bool {
+    handle
+        .get_webview_window("main")
+        .is_some_and(|w| !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false))
+}
+
+fn spawn_frame_pipeline(state: Arc<AppState>, handle: tauri::AppHandle) {
+    let spawned = std::thread::Builder::new()
+        .name("truongstream-frames".into())
+        .spawn(move || {
+            let mut last_warn: Option<Instant> = None;
+            let mut last_sleep_check = Instant::now();
+            let mut idle_since: Option<Instant> = None;
+            loop {
+                match state.process_next_frame() {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let idle = if state.ring_buffer.lock().is_some() {
+                            Duration::from_millis(4)
+                        } else {
+                            Duration::from_millis(100)
+                        };
+                        std::thread::sleep(idle);
+                    }
+                    Err(err) => {
+                        if last_warn.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
+                            warn!(error = %err, "failed to process camera frame");
+                            last_warn = Some(Instant::now());
+                        }
+                        std::thread::sleep(Duration::from_millis(4));
+                    }
+                }
+                if last_sleep_check.elapsed() >= Duration::from_secs(1) {
+                    last_sleep_check = Instant::now();
+                    if state.session.lock().is_some() {
+                        state.update_auto_sleep(window_hidden(&handle), &mut idle_since);
+                    } else {
+                        idle_since = None;
+                    }
+                }
+            }
+        });
+    if let Err(err) = spawned {
+        warn!(error = %err, "could not start the frame processing thread");
+    }
 }
 
 fn spawn_mjpeg_server(state: Arc<AppState>) {
@@ -829,6 +1059,7 @@ pub fn run() {
         .setup(|app| {
             let st = app.state::<Arc<AppState>>();
             spawn_mjpeg_server(Arc::clone(&st));
+            spawn_frame_pipeline(Arc::clone(&st), app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -842,6 +1073,7 @@ pub fn run() {
             trigger_autofocus,
             drive_focus,
             set_lut_config,
+            set_lut_settings,
             set_split_preview,
             set_system_config,
             get_telemetry,
@@ -872,5 +1104,38 @@ mod tests {
         assert_eq!(state.active_lut_summary.read().title, "Neutral (Bypass)");
         assert_eq!(state.system_config.read().resolution, "1080p");
         assert_eq!(state.system_config.read().fps_cap, 60);
+    }
+
+    #[test]
+    fn frames_are_processed_without_the_ui_asking() {
+        let state = AppState::default();
+        let ring = Arc::new(MailboxRingBuffer::new(2));
+        *state.ring_buffer.lock() = Some(Arc::clone(&ring));
+
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80)
+            .encode(&[90u8; 64 * 48 * 3], 64, 48, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        ring.push(LiveViewFrame {
+            jpeg_bytes: jpeg,
+            raw_pixels: Vec::new(),
+            pixel_format: FramePixelFormat::Jpeg,
+            sequence: 7,
+            timestamp_us: 1,
+            width: 64,
+            height: 48,
+            usb_transfer_ms: 1.0,
+        });
+
+        assert!(state.process_next_frame().unwrap());
+        assert!(!state.process_next_frame().unwrap());
+        let preview = state.latest_preview.lock().clone().expect("preview stored");
+        assert_eq!(preview.sequence, 7);
+        assert!(preview.graded_jpeg.starts_with(&[0xFF, 0xD8]));
+        assert!(state.latest_jpeg.read().starts_with(&[0xFF, 0xD8]));
+
+        state.shutdown_camera();
+        assert!(state.latest_preview.lock().is_none());
+        assert_eq!(state.ui_sequence.load(Ordering::Relaxed), u64::MAX);
     }
 }

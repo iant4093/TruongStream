@@ -171,6 +171,7 @@ export function installBrowserPreviewMocksIfNeeded(): void {
   let activeCameraId = MOCK_CAMERAS[0].id;
   let hdmiInputId: string | null = null;
   let caps = createInitialCapabilities();
+  let lastCapsSent = '';
   let sysConfig: SystemConfig = {
     resolution: '1080p',
     fpsCap: 60,
@@ -199,6 +200,7 @@ export function installBrowserPreviewMocksIfNeeded(): void {
         activeCameraId = match.id;
         connected = true;
         caps = createInitialCapabilities();
+        lastCapsSent = '';
         return caps;
       }
       case 'disconnect_camera':
@@ -222,6 +224,8 @@ export function installBrowserPreviewMocksIfNeeded(): void {
         return null;
       case 'get_latest_frame': {
         if (!connected || !streaming) return null;
+        const capsChanged = JSON.stringify(caps) !== lastCapsSent;
+        lastCapsSent = JSON.stringify(caps);
         sequence += 1;
         const srcW = hdmiInputId ? (sysConfig.resolution === '4k' ? 3840 : 1920) : 960;
         const srcH = hdmiInputId ? (sysConfig.resolution === '4k' ? 2160 : 1080) : 640;
@@ -239,7 +243,7 @@ export function installBrowserPreviewMocksIfNeeded(): void {
           sequence,
           latencyMs: 28.4,
           fps: sysConfig.fpsCap === 30 ? 30.0 : 59.94,
-          capabilities: caps,
+          capabilities: capsChanged ? caps : null,
         };
         return payload;
       }
@@ -265,6 +269,8 @@ export function installBrowserPreviewMocksIfNeeded(): void {
         return caps;
       }
       case 'drive_focus':
+        return null;
+      case 'set_lut_settings':
         return null;
       case 'set_lut_config': {
         const preset = String(p.presetOrCube ?? 'neutral');
@@ -347,6 +353,8 @@ export function installBrowserPreviewMocksIfNeeded(): void {
           },
           systemConfig: sysConfig,
           activeLut,
+          sensorSleeping: false,
+          streamError: null,
         };
         return tel;
       }
