@@ -5,6 +5,8 @@ import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
 import { LiveViewport } from './components/LiveViewport';
 import { RightInspector } from './components/RightInspector';
 import { TopBar } from './components/TopBar';
+import { UpdateNotice } from './components/UpdateNotice';
+import { availableUpdate, checkForUpdate } from './services/updates';
 import { useStreamStore } from './state/useStreamStore';
 
 export const App: React.FC = () => {
@@ -21,6 +23,7 @@ export const App: React.FC = () => {
   const lutConfig = useStreamStore((s) => s.lutConfig);
   const focusReticle = useStreamStore((s) => s.focusReticle);
   const cleanOutputMode = useStreamStore((s) => s.cleanOutputMode);
+  const inspectorTab = useStreamStore((s) => s.activeTab);
   const error = useStreamStore((s) => s.error);
 
   const clearError = useStreamStore((s) => s.clearError);
@@ -249,6 +252,13 @@ export const App: React.FC = () => {
           onClose={() => setContextMenu(null)}
         />
       )}
+      <UpdateNotice
+        appName="TruongStream"
+        hidden={cleanOutputMode || inspectorTab === 'system'}
+        // Leave a found update alone: re-checking could swap it out during an install.
+        check={async () => (availableUpdate() ?? (await checkForUpdate()))?.version ?? null}
+        onView={() => useStreamStore.getState().setActiveTab('system')}
+      />
     </div>
   );
 };

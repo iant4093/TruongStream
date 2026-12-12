@@ -34,7 +34,7 @@ tauri = { version = "2.2", features = ["macos-private-api"] }
 tauri-build = { version = "2", features = [] }
 tauri-plugin-dialog = "2.2"
 tauri-plugin-updater = "2.2"
-tauri-plugin-process = "2.2"
+tauri-plugin-single-instance = "2.5.5"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 [profile.release]

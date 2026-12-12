@@ -1,6 +1,8 @@
+// Signed updates run in Rust (`check_update_feed`, `install_native_update`): the window holds no
+// updater or process plugin permission.
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
-import { check, type Update } from '@tauri-apps/plugin-updater';
+import { listen } from '@tauri-apps/api/event';
 
 export interface AvailableUpdate {
   version: string;
@@ -9,20 +11,18 @@ export interface AvailableUpdate {
   notes: string | null;
 }
 
-let pending: Update | null = null;
-const listeners = new Set<(u: AvailableUpdate | null) => void>();
+interface UpdateProgress {
+  downloaded: number;
+  total: number | null;
+}
 
-const summarize = (u: Update): AvailableUpdate => ({
-  version: u.version,
-  currentVersion: u.currentVersion,
-  date: u.date ?? null,
-  notes: u.body ?? null,
-});
+let pending: AvailableUpdate | null = null;
+const listeners = new Set<(u: AvailableUpdate | null) => void>();
 
 export const appVersion = () => getVersion();
 
 export function availableUpdate(): AvailableUpdate | null {
-  return pending ? summarize(pending) : null;
+  return pending;
 }
 
 export function onUpdateChange(fn: (u: AvailableUpdate | null) => void): () => void {
@@ -32,13 +32,16 @@ export function onUpdateChange(fn: (u: AvailableUpdate | null) => void): () => v
   };
 }
 
-async function checkWithDiagnosis(): Promise<Update | null> {
+const toError = (e: unknown) => (e instanceof Error ? e : new Error(String(e)));
+const checkFeed = () => invoke<AvailableUpdate | null>('check_update_feed');
+
+async function checkWithDiagnosis(): Promise<AvailableUpdate | null> {
   try {
-    return await check({ timeout: 20000 });
+    return await checkFeed();
   } catch (first) {
     await new Promise((r) => setTimeout(r, 1500));
     try {
-      return await check({ timeout: 20000 });
+      return await checkFeed();
     } catch (e) {
       const status = await invoke<string>('update_feed_status').catch(() => '');
       if (status === 'feed_not_found') {
@@ -49,30 +52,30 @@ async function checkWithDiagnosis(): Promise<Update | null> {
       if (status && status !== 'ok') {
         throw new Error(`${status}. Try again in a few minutes.`);
       }
-      throw e ?? first;
+      throw toError(e ?? first);
     }
   }
 }
 
 export async function checkForUpdate(): Promise<AvailableUpdate | null> {
-  pending = await checkWithDiagnosis();
-  const info = availableUpdate();
-  listeners.forEach((fn) => fn(info));
-  return info;
+  pending = (await checkWithDiagnosis()) ?? null;
+  listeners.forEach((fn) => fn(pending));
+  return pending;
 }
 
 export async function installUpdate(
   onProgress: (downloaded: number, total: number | null) => void,
 ): Promise<void> {
   if (!pending) throw new Error('No update available');
-  // Cleanly stop camera live view and close the PTP USB session before replacing the app binary.
-  await invoke('runtime_shutdown_for_update').catch(() => {});
-  let downloaded = 0;
-  let total: number | null = null;
-  await pending.downloadAndInstall((event) => {
-    if (event.event === 'Started') total = event.data.contentLength ?? null;
-    else if (event.event === 'Progress') downloaded += event.data.chunkLength;
-    onProgress(downloaded, total);
-  });
-  await invoke('restart_app_after_update');
+  const stop = await listen<UpdateProgress>('desktop-update-progress', (event) =>
+    onProgress(event.payload.downloaded, event.payload.total ?? null),
+  ).catch(() => undefined);
+  try {
+    // Rust downloads and verifies first, then closes the camera session, installs and restarts.
+    await invoke('install_native_update');
+  } catch (e) {
+    throw toError(e);
+  } finally {
+    stop?.();
+  }
 }

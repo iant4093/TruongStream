@@ -307,7 +307,9 @@ export function installBrowserPreviewMocksIfNeeded(): void {
         return 'macOS CMIO System Extension requires a signed Apple Developer ID + notarized build. Use the built-in Local MJPEG Stream (http://127.0.0.1:49210/stream.mjpeg) or Clean Output Mode in OBS right now.';
       case 'update_feed_status':
         return 'ok';
-      case 'runtime_shutdown_for_update':
+      case 'check_update_feed':
+        return null;
+      case 'install_native_update':
         return null;
       case 'plugin:app|version':
         return '1.0.0';

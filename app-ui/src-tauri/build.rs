@@ -15,8 +15,8 @@ const APP_COMMANDS: &[&str] = &[
     "set_hdmi_input",
     "activate_camera_extension",
     "update_feed_status",
-    "runtime_shutdown_for_update",
-    "restart_app_after_update",
+    "check_update_feed",
+    "install_native_update",
 ];
 
 fn attributes() -> tauri_build::Attributes {
