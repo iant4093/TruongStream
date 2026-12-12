@@ -88,7 +88,7 @@ Screenshots show the Studio UI in the browser preview (`Canon EOS R7` USB PTP se
 **OS Virtual Camera Sinks, Local MJPEG Stream & Studio UI**
 
 - **macOS (`CMIOExtension`) & Local MJPEG Loopback**: CoreMediaIO virtual camera sink (`IOSurface`) alongside an always-on local HTTP loopback server (`http://127.0.0.1:49210/stream.mjpeg` & `/frame.jpg`) and borderless **Clean Output Mode** (`Esc` to exit) for OBS, browsers, and ad-hoc local builds
-- **Windows (Direct3D 11 & Local MJPEG Loopback)**: the Windows virtual camera is not available yet, so use the MJPEG stream in OBS (then OBS Virtual Camera for Zoom or Teams); native C++ Direct3D 11 + HLSL DirectCompute (`D3DCompile`, hardware + WARP fallback), Media Foundation HDMI capture, dynamic `mfsensorgroup.dll` loading (`Windows 10/11` safe), and WPD probing
+- **Windows (Media Foundation virtual camera, Direct3D 11 & Local MJPEG Loopback)**: on Windows 11, **TruongStream Virtual Camera** shows up in Zoom, Teams and the Camera app through Windows' own `MFCreateVirtualCamera` (no driver); on Windows 10, use the MJPEG stream in OBS (then OBS Virtual Camera); native C++ Direct3D 11 + HLSL DirectCompute (`D3DCompile`, hardware + WARP fallback), Media Foundation HDMI capture, dynamic `mfsensorgroup.dll` loading (`Windows 10/11` safe), and WPD probing
 - **Studio UI & Auto-Updater**: Neutral dark theme matching `TruongPaper`, native macOS fullscreen and hover traffic-light glyphs, custom right-click context menu, draggable before/after LUT split wipe, auto-sleep sensor protection, and signed GitHub Releases auto-updates under **System › Updates**
 
 | Brand / Source | Interface & Protocol | Key Models | Status |
@@ -114,7 +114,9 @@ Download the latest installers from [GitHub Releases](https://github.com/iant409
 1. Download [TruongStream-Windows-Setup.exe](https://github.com/iant4093/TruongStream/releases/latest/download/TruongStream-Windows-Setup.exe) and run it.
 2. If SmartScreen appears, choose **More info › Run anyway**. The installer is not code-signed.
 3. Plug in a USB camera set to **PC Remote** (or PTP) mode and switch it on. No driver install is needed. HDMI capture cards need nothing extra either.
-4. For OBS, Zoom or Teams, add the **Local MJPEG Stream** (`http://127.0.0.1:49210/stream.mjpeg`) to OBS as a Media or Browser Source, then start OBS Virtual Camera. The built-in Windows virtual camera is not available yet.
+4. On Windows 11, click **Turn on virtual camera** under **System › Virtual Camera Output** and choose **Yes** at the Windows prompt (asked once). Then pick **TruongStream Virtual Camera** in Zoom, Teams or the Camera app. On Windows 10, add the **Local MJPEG Stream** (`http://127.0.0.1:49210/stream.mjpeg`) to OBS as a Media or Browser Source, then start OBS Virtual Camera.
+
+Closing the window keeps TruongStream running in the tray (Windows) or menu bar (macOS), so the virtual camera and the MJPEG stream stay live. Open the window or quit from that icon.
 
 Installed copies check GitHub Releases from **System › Updates**, display release notes, and install updates cleanly after closing active camera sessions and verifying the Minisign signature.
 
@@ -126,7 +128,7 @@ Installed copies check GitHub Releases from **System › Updates**, display rele
 | Interface | React 19, TypeScript, Vite, Zustand, lucide-react, `TruongPaper` neutral dark theme |
 | Core PTP & HDMI Engine | Rust (`rusb` / `libusb-1.0`, WPD `IPortableDevice`), `AVFoundation` (macOS) & `Media Foundation` `IMFSourceReader` (Windows), lock-free SPSC mailbox ring buffer |
 | GPU Media Pipeline | macOS `VideoToolbox` + `Metal` Compute (`MTLTextureType3D` + `IOSurface`), Windows native C++ `D3D11` + `HLSL` DirectCompute (`cs_5_0`) + `DXGI` |
-| Virtual Camera & Output | macOS `CoreMediaIO` (`CMIOExtension`), Windows virtual camera planned (use the MJPEG stream for now), local HTTP MJPEG loopback (`127.0.0.1:49210`) |
+| Virtual Camera & Output | macOS `CoreMediaIO` (`CMIOExtension`), Windows 11 Media Foundation virtual camera (`MFCreateVirtualCamera`), local HTTP MJPEG loopback (`127.0.0.1:49210`) |
 | Delivery | GitHub Actions, macOS `.dmg`, Windows NSIS installer, signed auto-updates, SHA-256 checksums |
 
 ## Build locally

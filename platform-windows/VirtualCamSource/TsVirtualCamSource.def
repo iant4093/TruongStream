@@ -1,0 +1,5 @@
+LIBRARY truongstream_vcam
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE
+    TsVcamSelfTest

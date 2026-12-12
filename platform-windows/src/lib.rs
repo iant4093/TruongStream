@@ -1,6 +1,6 @@
 #[cfg(target_os = "windows")]
 use std::ffi::{CStr, CString};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Once};
 #[cfg(target_os = "windows")]
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -104,11 +104,25 @@ mod ffi {
         pub fn ts_win_free_cstr(ptr: *mut c_char);
 
         pub fn ts_win_vcam_create() -> *mut std::ffi::c_void;
-        // Kept for when the Windows virtual camera is wired up; unused until then.
-        #[allow(dead_code)]
-        pub fn ts_win_vcam_start(ptr: *mut std::ffi::c_void) -> bool;
+        pub fn ts_win_vcam_start(ptr: *mut std::ffi::c_void) -> i32;
         pub fn ts_win_vcam_stop(ptr: *mut std::ffi::c_void);
         pub fn ts_win_vcam_destroy(ptr: *mut std::ffi::c_void);
+        pub fn ts_win_vcam_running(ptr: *mut std::ffi::c_void) -> bool;
+        pub fn ts_win_vcam_consumers(ptr: *mut std::ffi::c_void) -> u32;
+        pub fn ts_win_vcam_push_nv12(
+            ptr: *mut std::ffi::c_void,
+            y: *const u8,
+            y_len: usize,
+            uv: *const u8,
+            uv_len: usize,
+            width: u32,
+            height: u32,
+        );
+        pub fn ts_win_vcam_clear_frame(ptr: *mut std::ffi::c_void);
+        pub fn ts_win_vcam_os_supported() -> bool;
+        pub fn ts_win_vcam_installed() -> bool;
+        pub fn ts_win_vcam_install(dll: *const u8, len: usize) -> i32;
+        pub fn ts_win_vcam_run_elevated(exe: *const u16, args: *const u16) -> i32;
 
         pub fn ts_win_wpd_probe() -> u32;
         pub fn ts_win_wpd_open(
@@ -798,6 +812,42 @@ impl WindowsGpuPipeline {
     }
 }
 
+/// The virtual camera's media source DLL, built by build.rs and installed on first use.
+/// Empty when the build had no MSVC toolchain.
+#[cfg(target_os = "windows")]
+static VIRTUAL_CAMERA_DLL: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/truongstream_vcam.dll"));
+
+/// Command-line switch for the short admin step that installs the virtual camera.
+pub const INSTALL_VIRTUAL_CAMERA_ARG: &str = "--install-virtual-camera";
+
+/// The admin step, run as `TruongStream.exe --install-virtual-camera` behind the Windows
+/// prompt: copies the media source DLL embedded in this build to Program Files and registers
+/// it. Takes nothing from the command line besides the switch. Returns the process exit code.
+pub fn install_virtual_camera() -> i32 {
+    #[cfg(target_os = "windows")]
+    {
+        if VIRTUAL_CAMERA_DLL.is_empty() {
+            return 2;
+        }
+        let hr = unsafe {
+            ffi::ts_win_vcam_install(VIRTUAL_CAMERA_DLL.as_ptr(), VIRTUAL_CAMERA_DLL.len())
+        };
+        if hr < 0 {
+            warn!(
+                hresult = format_args!("{:#010x}", hr as u32),
+                "virtual camera install failed"
+            );
+            return 1;
+        }
+        0
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        1
+    }
+}
+
 #[cfg(target_os = "windows")]
 struct NativeVcamHandle {
     ptr: *mut std::ffi::c_void,
@@ -805,6 +855,8 @@ struct NativeVcamHandle {
 
 #[cfg(target_os = "windows")]
 unsafe impl Send for NativeVcamHandle {}
+#[cfg(target_os = "windows")]
+unsafe impl Sync for NativeVcamHandle {}
 
 #[cfg(target_os = "windows")]
 impl Drop for NativeVcamHandle {
@@ -816,15 +868,26 @@ impl Drop for NativeVcamHandle {
     }
 }
 
-/// Bridge to Windows Media Foundation (`MFCreateVirtualCamera`) sink.
+/// Fewest milliseconds between frames handed to the virtual camera (it runs at 30 fps).
+#[cfg(target_os = "windows")]
+const VCAM_FRAME_INTERVAL_MS: u64 = 30;
+
+/// TruongStream Virtual Camera on Windows 11, made with Windows' own `MFCreateVirtualCamera`
+/// (no driver). It exists while the app runs, so Zoom, Teams or the Camera app can pick it
+/// even before a camera is connected; they see a dark frame until one is.
 #[derive(Clone)]
 pub struct WindowsVirtualCamSink {
-    active: Arc<AtomicBool>,
+    /// MJPEG feed viewers (OBS and the like), set by the app.
     consumers: Arc<AtomicU32>,
+    /// Apps reading the Windows virtual camera, polled from the native side.
+    vcam_consumers: Arc<AtomicU32>,
     last_surface_id: Arc<AtomicU32>,
     resolution: Arc<RwLock<(u32, u32, u32)>>,
+    last_error: Arc<RwLock<Option<String>>>,
     #[cfg(target_os = "windows")]
-    native: Arc<Mutex<NativeVcamHandle>>,
+    native: Arc<NativeVcamHandle>,
+    #[cfg(target_os = "windows")]
+    last_push: Arc<parking_lot::Mutex<Option<Instant>>>,
 }
 
 impl Default for WindowsVirtualCamSink {
@@ -836,35 +899,105 @@ impl Default for WindowsVirtualCamSink {
 impl WindowsVirtualCamSink {
     pub fn new() -> Self {
         Self {
-            active: Arc::new(AtomicBool::new(false)),
             consumers: Arc::new(AtomicU32::new(0)),
+            vcam_consumers: Arc::new(AtomicU32::new(0)),
             last_surface_id: Arc::new(AtomicU32::new(0)),
             resolution: Arc::new(RwLock::new((1920, 1080, 60))),
+            last_error: Arc::new(RwLock::new(None)),
             #[cfg(target_os = "windows")]
-            native: Arc::new(Mutex::new(NativeVcamHandle {
+            native: Arc::new(NativeVcamHandle {
                 ptr: unsafe { ffi::ts_win_vcam_create() },
-            })),
+            }),
+            #[cfg(target_os = "windows")]
+            last_push: Arc::new(parking_lot::Mutex::new(None)),
         }
     }
 
-    /// Records the requested output size. The Media Foundation virtual camera is not started:
-    /// its media source is not registered yet, so it would appear in Zoom or Teams with no
-    /// picture. The status stays inactive and points people to the MJPEG feed instead.
-    pub fn start(&self, width: u32, height: u32, fps: u32) {
-        *self.resolution.write() = (width, height, fps);
-        self.active.store(false, Ordering::Relaxed);
-    }
-
-    pub fn stop(&self) {
-        self.active.store(false, Ordering::Relaxed);
-        self.last_surface_id.store(0, Ordering::Relaxed);
+    fn os_supported() -> bool {
         #[cfg(target_os = "windows")]
         {
-            let handle = self.native.lock();
-            if !handle.ptr.is_null() {
-                unsafe { ffi::ts_win_vcam_stop(handle.ptr) };
-            }
+            unsafe { ffi::ts_win_vcam_os_supported() }
         }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    }
+
+    fn installed() -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            unsafe { ffi::ts_win_vcam_installed() }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    }
+
+    fn running(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            !self.native.ptr.is_null() && unsafe { ffi::ts_win_vcam_running(self.native.ptr) }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    }
+
+    /// Creates the Windows virtual camera when it's installed and not running yet. Called at
+    /// launch, so it's there for Zoom or Teams for as long as TruongStream runs.
+    pub fn ensure_started(&self) -> Result<(), String> {
+        if self.running() {
+            return Ok(());
+        }
+        if !Self::os_supported() {
+            return Err(String::from("needs Windows 11"));
+        }
+        if !Self::installed() {
+            return Err(String::from("not set up"));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if self.native.ptr.is_null() {
+                return Err(String::from("unavailable"));
+            }
+            let hr = unsafe { ffi::ts_win_vcam_start(self.native.ptr) };
+            if hr < 0 {
+                let msg = format!("{:#010x}", hr as u32);
+                warn!(hresult = %msg, "Windows virtual camera did not start");
+                *self.last_error.write() = Some(msg.clone());
+                return Err(msg);
+            }
+            *self.last_error.write() = None;
+            debug!("Windows virtual camera started");
+        }
+        Ok(())
+    }
+
+    /// Records the output size. The virtual camera itself keeps running between camera
+    /// sessions; it is started at launch and with the button.
+    pub fn start(&self, width: u32, height: u32, fps: u32) {
+        *self.resolution.write() = (width, height, fps);
+    }
+
+    /// The camera was disconnected: apps using the virtual camera get the dark frame.
+    pub fn stop(&self) {
+        self.last_surface_id.store(0, Ordering::Relaxed);
+        #[cfg(target_os = "windows")]
+        if !self.native.ptr.is_null() {
+            unsafe { ffi::ts_win_vcam_clear_frame(self.native.ptr) };
+        }
+    }
+
+    /// Removes the virtual camera from Windows as TruongStream quits.
+    pub fn shutdown(&self) {
+        #[cfg(target_os = "windows")]
+        if !self.native.ptr.is_null() {
+            unsafe { ffi::ts_win_vcam_stop(self.native.ptr) };
+        }
+        self.vcam_consumers.store(0, Ordering::Relaxed);
     }
 
     pub fn set_consumer_count(&self, count: u32) {
@@ -872,11 +1005,61 @@ impl WindowsVirtualCamSink {
     }
 
     pub fn consumer_count(&self) -> u32 {
-        self.consumers.load(Ordering::Relaxed)
+        self.consumers
+            .load(Ordering::Relaxed)
+            .saturating_add(self.vcam_consumers.load(Ordering::Relaxed))
     }
 
-    /// The Windows virtual camera isn't wired up yet, so only MJPEG clients count.
-    pub fn poll_consumers(&self) {}
+    /// Apps that asked the virtual camera for a picture in the last two seconds.
+    pub fn poll_consumers(&self) {
+        #[cfg(target_os = "windows")]
+        if !self.native.ptr.is_null() {
+            let count = unsafe { ffi::ts_win_vcam_consumers(self.native.ptr) };
+            self.vcam_consumers.store(count, Ordering::Relaxed);
+        }
+    }
+
+    /// True when an app is watching and it's time for the next frame (30 a second at most),
+    /// so the GPU only reads NV12 back when someone will see it.
+    pub fn wants_frame(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            self.vcam_consumers.load(Ordering::Relaxed) > 0
+                && self.last_push.lock().is_none_or(|t| {
+                    t.elapsed() >= std::time::Duration::from_millis(VCAM_FRAME_INTERVAL_MS)
+                })
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    }
+
+    /// Hands a graded NV12 frame (tightly packed planes) to the virtual camera.
+    pub fn push_nv12(&self, y: &[u8], uv: &[u8], width: u32, height: u32) {
+        #[cfg(target_os = "windows")]
+        {
+            if self.native.ptr.is_null() || y.is_empty() || uv.is_empty() {
+                return;
+            }
+            *self.last_push.lock() = Some(Instant::now());
+            unsafe {
+                ffi::ts_win_vcam_push_nv12(
+                    self.native.ptr,
+                    y.as_ptr(),
+                    y.len(),
+                    uv.as_ptr(),
+                    uv.len(),
+                    width,
+                    height,
+                )
+            };
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (y, uv, width, height);
+        }
+    }
 
     pub fn publish_surface(&self, surface_id: u32, _width: u32, _height: u32, _sequence: u64) {
         self.last_surface_id.store(surface_id, Ordering::Relaxed);
@@ -888,10 +1071,22 @@ impl WindowsVirtualCamSink {
 
     pub fn status(&self) -> VirtualCamStatus {
         let (output_width, output_height, fps_cap) = *self.resolution.read();
+        let active = self.running();
+        let backend = if active {
+            "Windows virtual camera"
+        } else if !Self::os_supported() {
+            "Needs Windows 11"
+        } else if !Self::installed() {
+            "Not set up"
+        } else if self.last_error.read().is_some() {
+            "Couldn't start"
+        } else {
+            "Off"
+        };
         VirtualCamStatus {
-            active: self.active.load(Ordering::Relaxed),
+            active,
             device_name: String::from("TruongStream Virtual Camera"),
-            backend: String::from("Not on Windows yet"),
+            backend: String::from(backend),
             consumer_count: self.consumer_count(),
             output_width,
             output_height,
@@ -899,10 +1094,66 @@ impl WindowsVirtualCamSink {
         }
     }
 
+    /// The button in the app. On Windows 11 the first click shows one admin prompt to add the
+    /// camera to Windows, then turns it on. Blocks until that's done, so call it off the UI
+    /// thread.
     pub fn activate_camera_extension(&self) -> String {
-        String::from(
-            "The TruongStream virtual camera isn't available on Windows yet. In OBS, add a Browser or Media Source with http://127.0.0.1:49210/stream.mjpeg, then use OBS Virtual Camera for Zoom or Teams.",
-        )
+        const ON: &str = "The TruongStream Virtual Camera is on. Pick it as the camera in Zoom, Teams or the Camera app.";
+        if self.running() {
+            return String::from(ON);
+        }
+        if !Self::os_supported() {
+            return String::from(
+                "The virtual camera needs Windows 11. On Windows 10, add http://127.0.0.1:49210/stream.mjpeg as a Media Source in OBS and use OBS Virtual Camera.",
+            );
+        }
+        if !Self::installed() {
+            if let Err(msg) = self.request_install() {
+                return msg;
+            }
+        }
+        match self.ensure_started() {
+            Ok(()) => String::from(ON),
+            Err(code) => format!(
+                "Windows didn't start the virtual camera (error {code}). Quit TruongStream from the tray, open it again and try once more."
+            ),
+        }
+    }
+
+    fn request_install(&self) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            const ERROR_CANCELLED_HRESULT: i32 = 0x800704C7_u32 as i32;
+            if VIRTUAL_CAMERA_DLL.is_empty() {
+                return Err(String::from(
+                    "This build of TruongStream doesn't include the virtual camera.",
+                ));
+            }
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let exe_w: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+            let args_w: Vec<u16> = INSTALL_VIRTUAL_CAMERA_ARG
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            let code = unsafe { ffi::ts_win_vcam_run_elevated(exe_w.as_ptr(), args_w.as_ptr()) };
+            if code == ERROR_CANCELLED_HRESULT {
+                return Err(String::from(
+                    "Windows asks once before adding the virtual camera. Click the button again and choose Yes.",
+                ));
+            }
+            if code != 0 || !Self::installed() {
+                warn!(code, "virtual camera install step failed");
+                return Err(format!(
+                    "The virtual camera couldn't be added to Windows (code {code:#x}). Try again, or use the OBS feed in the meantime."
+                ));
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Err(String::from("The virtual camera needs Windows 11."))
+        }
     }
 }
 
@@ -955,13 +1206,64 @@ mod tests {
     }
 
     #[test]
-    fn virtual_cam_reports_inactive_until_windows_support_lands() {
+    fn virtual_cam_records_output_size_and_waits_for_viewers() {
         let sink = WindowsVirtualCamSink::new();
         sink.start(3840, 2160, 30);
         let status = sink.status();
-        assert!(!status.active);
         assert_eq!(status.output_width, 3840);
         assert_eq!(status.output_height, 2160);
         assert_eq!(status.fps_cap, 30);
+        // Nothing is watching, so no frames are read back for it.
+        assert!(!sink.wants_frame());
+        sink.stop();
+    }
+
+    /// Loads the media source DLL embedded in this build, activates it the way Windows does,
+    /// starts it and checks that it hands out a frame. Skipped where Media Foundation isn't
+    /// installed (some Windows Server and N editions) or the build had no MSVC toolchain.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn virtual_camera_source_dll_delivers_a_frame() {
+        use std::os::windows::ffi::OsStrExt;
+        extern "system" {
+            fn LoadLibraryW(name: *const u16) -> *mut std::ffi::c_void;
+            fn GetProcAddress(
+                module: *mut std::ffi::c_void,
+                name: *const std::ffi::c_char,
+            ) -> Option<unsafe extern "system" fn() -> i32>;
+        }
+        if VIRTUAL_CAMERA_DLL.is_empty() {
+            eprintln!("skipped: no MSVC-built virtual camera DLL");
+            return;
+        }
+        let system32 = std::env::var("SystemRoot").unwrap_or_else(|_| String::from("C:\\Windows"));
+        if !std::path::Path::new(&system32)
+            .join("System32")
+            .join("mfplat.dll")
+            .exists()
+        {
+            eprintln!("skipped: Media Foundation isn't installed");
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("truongstream-vcam-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("truongstream_vcam.dll");
+        std::fs::write(&path, VIRTUAL_CAMERA_DLL).unwrap();
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+        assert!(!module.is_null(), "virtual camera DLL didn't load");
+        let self_test = unsafe { GetProcAddress(module, c"TsVcamSelfTest".as_ptr()) }
+            .expect("TsVcamSelfTest export");
+        let hr = unsafe { self_test() };
+        if hr == 1 {
+            eprintln!("skipped: Media Foundation didn't start");
+            return;
+        }
+        assert!(
+            hr >= 0,
+            "virtual camera self-test failed: {:#010x}",
+            hr as u32
+        );
     }
 }
