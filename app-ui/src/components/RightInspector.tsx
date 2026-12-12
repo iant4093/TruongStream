@@ -12,6 +12,7 @@ import {
 import { BUILTIN_LUTS, InspectorTab, useStreamStore } from '../state/useStreamStore';
 import type { CameraPropertyId } from '../types/ipc';
 import { Dropdown } from './Dropdown';
+import { isWindowsPlatform } from './WindowControls';
 import { Badge, SectionTitle, SegmentedControl, ToggleRow } from './ui';
 
 const PROPERTY_ORDER: ReadonlyArray<{ id: CameraPropertyId; label: string }> = [
@@ -78,6 +79,7 @@ export const RightInspector: React.FC = () => {
   }, []);
 
   const streamUrl = telemetry?.streamUrl ?? 'http://127.0.0.1:49210/stream.mjpeg';
+  const isWindows = isWindowsPlatform();
   const hdmiCameras = cameras.filter((c) => c.brand === 'hdmi');
   const isDirectHdmi = capabilities?.brand === 'hdmi';
   const isHdmiFeed = telemetry?.sourceFormat === 'Uncompressed HDMI' || isDirectHdmi;
@@ -490,7 +492,9 @@ export const RightInspector: React.FC = () => {
                   onClick={() => void triggerExtActivation()}
                 >
                   <ShieldCheck size={13} />
-                  <span>Activate macOS Camera Extension</span>
+                  <span>
+                    {isWindows ? 'Use in Zoom or Teams' : 'Activate macOS Camera Extension'}
+                  </span>
                 </button>
                 {extMsg && (
                   <div className="toggle-description" role="status" style={{ marginTop: 6 }}>
@@ -512,15 +516,17 @@ export const RightInspector: React.FC = () => {
                 <div className="diag-row">
                   <span>Virtual Sink</span>
                   <Badge tone={telemetry?.virtualCam.active ? 'ok' : 'muted'}>
-                    {telemetry?.virtualCam.backend ?? 'CoreMediaIO'}
+                    {telemetry?.virtualCam.backend ?? (isWindows ? 'Not on Windows yet' : 'CoreMediaIO')}
                   </Badge>
                 </div>
-                <div className="diag-row">
-                  <span>Shared GPU Surface</span>
-                  <span className="tabular-mono">
-                    {telemetry?.sharedSurfaceId ? `IOSurface #${telemetry.sharedSurfaceId}` : '—'}
-                  </span>
-                </div>
+                {!isWindows && (
+                  <div className="diag-row">
+                    <span>Shared GPU Surface</span>
+                    <span className="tabular-mono">
+                      {telemetry?.sharedSurfaceId ? `IOSurface #${telemetry.sharedSurfaceId}` : '—'}
+                    </span>
+                  </div>
+                )}
                 <div className="diag-row">
                   <span>USB Bulk Transfer</span>
                   <span className="tabular-mono">{`${(telemetry?.usbMs ?? 0).toFixed(1)} ms`}</span>

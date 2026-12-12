@@ -722,7 +722,7 @@ impl WindowsVirtualCamSink {
         VirtualCamStatus {
             active: self.active.load(Ordering::Relaxed),
             device_name: String::from("TruongStream Virtual Camera"),
-            backend: String::from("Not available on Windows yet (use the MJPEG feed)"),
+            backend: String::from("Not on Windows yet"),
             consumer_count: self.consumer_count(),
             output_width,
             output_height,
