@@ -1202,6 +1202,13 @@ fn macos_app_bundle_root(exe: &std::path::Path) -> Option<std::path::PathBuf> {
     Some(bundle_root.to_path_buf())
 }
 
+/// What the main window keeps between launches: size, position, maximized and full screen.
+pub(crate) const WINDOW_STATE: tauri_plugin_window_state::StateFlags =
+    tauri_plugin_window_state::StateFlags::SIZE
+        .union(tauri_plugin_window_state::StateFlags::POSITION)
+        .union(tauri_plugin_window_state::StateFlags::MAXIMIZED)
+        .union(tauri_plugin_window_state::StateFlags::FULLSCREEN);
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -1222,6 +1229,12 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(WINDOW_STATE)
+                .with_filter(|label| label == "main")
+                .build(),
+        )
         .setup(|app| {
             // Built here, after the single-instance check, so a second launch never opens the
             // GPU pipeline or the virtual camera sink.
