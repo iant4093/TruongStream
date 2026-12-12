@@ -17,6 +17,7 @@ use truongstream_core::lut::{
 use truongstream_core::ring_buffer::MailboxRingBuffer;
 
 mod mjpeg_output;
+mod post_update;
 mod tray;
 use mjpeg_output::{FullFrameEncoder, JpegOutput};
 
@@ -1017,7 +1018,12 @@ async fn install_native_update(
     tokio::task::spawn_blocking(move || camera.shutdown_camera())
         .await
         .map_err(|e| e.to_string())?;
-    update.install(bytes).map_err(|e| e.to_string())?;
+    // The copy that starts after the install comes to the front.
+    post_update::mark(&app);
+    if let Err(e) = update.install(bytes) {
+        post_update::clear(&app);
+        return Err(e.to_string());
+    }
     relaunch_after_update(&app);
 }
 
@@ -1285,6 +1291,15 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            // After an in-app update, bring the window to the front: macOS may start the new
+            // copy behind other apps.
+            if post_update::take(app.handle()) {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                }
+            }
             // Built here, after the single-instance check, so a second launch never opens the
             // GPU pipeline or the virtual camera sink.
             // USB cameras open through Windows' own driver when WinUSB isn't installed.
