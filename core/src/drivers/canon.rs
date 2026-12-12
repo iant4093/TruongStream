@@ -8,9 +8,7 @@ use super::{
     extract_jpeg_slice, parse_jpeg_dimensions, unix_timestamp_us, CameraBrand, CameraCapabilities,
     CameraDriver, CameraPropertyId, LiveViewFrame, PropertyDescriptor, PropertyValue,
 };
-use crate::ptp::{
-    response, ByteCursor, PtpError, PtpSession, PtpTransportBackend, UsbPtpTransport,
-};
+use crate::ptp::{response, ByteCursor, PtpError, PtpSession, PtpTransportBackend};
 
 pub const CANON_VID: u16 = 0x04A9;
 
@@ -58,7 +56,7 @@ pub mod canon_prop {
 }
 
 /// Canon EOS USB PTP driver verified against the Canon EOS R7 (`0x04A9:0x32F7`).
-pub struct CanonDriver<T: PtpTransportBackend = UsbPtpTransport> {
+pub struct CanonDriver<T: PtpTransportBackend = Box<dyn PtpTransportBackend>> {
     session: PtpSession<T>,
     capabilities: CameraCapabilities,
     operations_supported: Vec<u16>,
@@ -73,9 +71,9 @@ pub struct CanonDriver<T: PtpTransportBackend = UsbPtpTransport> {
     frame_seq: u64,
 }
 
-impl CanonDriver<UsbPtpTransport> {
+impl CanonDriver<Box<dyn PtpTransportBackend>> {
     pub fn open_usb(product_id: Option<u16>, serial: Option<&str>) -> anyhow::Result<Self> {
-        let transport = UsbPtpTransport::open_matching(CANON_VID, product_id, serial)?;
+        let transport = crate::ptp::open_camera_transport(CANON_VID, product_id, serial)?;
         Ok(Self::new(transport))
     }
 }

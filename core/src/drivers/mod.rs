@@ -259,7 +259,7 @@ pub fn open_usb_driver(camera: &DiscoveredCamera) -> anyhow::Result<Box<dyn Came
 }
 
 /// Shown on Windows when libusb cannot open a camera that is still on Windows' own driver.
-pub const WINDOWS_USB_DRIVER_HINT: &str = "Windows is still using its built-in camera driver, so TruongStream can't open this camera over USB yet. Install the WinUSB driver for the camera with Zadig (see the README), then reconnect. HDMI capture cards are not affected.";
+pub const WINDOWS_USB_DRIVER_HINT: &str = "TruongStream couldn't open this camera over USB. Set the camera's USB mode to PC Remote (or PTP), close other apps that use the camera, such as Photos import, then reconnect it. HDMI capture cards are not affected.";
 
 fn windows_usb_driver_hint(err: anyhow::Error) -> anyhow::Error {
     let usb_open_failed = err.chain().any(|cause| {

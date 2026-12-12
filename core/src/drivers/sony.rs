@@ -10,7 +10,6 @@ use super::{
 };
 use crate::ptp::{
     retry_on_device_busy, ByteCursor, PtpDevicePropDesc, PtpSession, PtpTransportBackend,
-    UsbPtpTransport,
 };
 
 pub const SONY_VID: u16 = 0x054C;
@@ -39,7 +38,7 @@ pub mod sony_prop {
 }
 
 /// Sony Alpha USB PC Remote (SDIO) PTP driver.
-pub struct SonyDriver<T: PtpTransportBackend = UsbPtpTransport> {
+pub struct SonyDriver<T: PtpTransportBackend = Box<dyn PtpTransportBackend>> {
     session: PtpSession<T>,
     capabilities: CameraCapabilities,
     prop_data_types: HashMap<CameraPropertyId, u16>,
@@ -47,9 +46,9 @@ pub struct SonyDriver<T: PtpTransportBackend = UsbPtpTransport> {
     frame_seq: u64,
 }
 
-impl SonyDriver<UsbPtpTransport> {
+impl SonyDriver<Box<dyn PtpTransportBackend>> {
     pub fn open_usb(product_id: Option<u16>, serial: Option<&str>) -> anyhow::Result<Self> {
-        let transport = UsbPtpTransport::open_matching(SONY_VID, product_id, serial)?;
+        let transport = crate::ptp::open_camera_transport(SONY_VID, product_id, serial)?;
         Ok(Self::new(transport))
     }
 }

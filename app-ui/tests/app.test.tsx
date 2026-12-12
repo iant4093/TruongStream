@@ -472,7 +472,7 @@ describe('TruongStream Studio UI', () => {
     });
   });
 
-  it('renders native Windows caption controls (minimize, maximize/restore, fullscreen, close) and handles Windows layout + F11', async () => {
+  it('renders native Windows caption controls (minimize, maximize/restore, close) and handles Windows layout + F11', async () => {
     const platformSpy = vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('Win32');
     try {
       render(<App />);
@@ -488,7 +488,7 @@ describe('TruongStream Studio UI', () => {
 
       const minimizeBtn = screen.getByRole('button', { name: 'Minimize window' });
       const maxBtn = screen.getByRole('button', { name: 'Maximize window' });
-      const fullBtn = screen.getByRole('button', { name: 'Toggle fullscreen' });
+      expect(screen.queryByRole('button', { name: 'Toggle fullscreen' })).toBeNull();
       const closeBtn = screen.getByRole('button', { name: 'Close window' });
 
       await act(async () => {
@@ -510,16 +510,11 @@ describe('TruongStream Studio UI', () => {
       });
       expect(mockWindow.toggleMaximize).toHaveBeenCalledTimes(2);
 
-      // Clicking Fullscreen and pressing F11 both toggle fullscreen mode + edge-to-edge frame
-      await act(async () => {
-        fireEvent.click(fullBtn);
-      });
-      expect(mockWindow.setFullscreen).toHaveBeenCalledWith(true);
-
+      // F11 toggles fullscreen mode + edge-to-edge frame (Windows has no separate caption button for it)
       await act(async () => {
         fireEvent.keyDown(window, { key: 'F11' });
       });
-      expect(mockWindow.setFullscreen).toHaveBeenCalledWith(false);
+      expect(mockWindow.setFullscreen).toHaveBeenCalledWith(true);
 
       await act(async () => {
         fireEvent.click(closeBtn);
@@ -531,6 +526,6 @@ describe('TruongStream Studio UI', () => {
 
     cleanup();
     render(<WindowControls variant="windows" />);
-    expect(document.querySelectorAll('.window-controls-win .win-control-btn').length).toBe(4);
+    expect(document.querySelectorAll('.window-controls-win .win-control-btn').length).toBe(3);
   });
 });

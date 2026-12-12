@@ -111,6 +111,26 @@ mod ffi {
         pub fn ts_win_vcam_destroy(ptr: *mut std::ffi::c_void);
 
         pub fn ts_win_wpd_probe() -> u32;
+        pub fn ts_win_wpd_open(
+            vendor_id: u16,
+            product_id: u16,
+            serial: *const c_char,
+        ) -> *mut std::ffi::c_void;
+        pub fn ts_win_wpd_close(ptr: *mut std::ffi::c_void);
+        pub fn ts_win_wpd_command(
+            ptr: *mut std::ffi::c_void,
+            opcode: u16,
+            params: *const u32,
+            param_count: u32,
+            data_phase: i32,
+            write_data: *const u8,
+            write_len: u32,
+            out_data: *mut *mut u8,
+            out_len: *mut u32,
+            out_response: *mut u16,
+            out_resp_params: *mut u32,
+            out_resp_param_count: *mut u32,
+        ) -> i32;
     }
 }
 
@@ -278,6 +298,154 @@ pub fn probe_wpd_camera_count() -> u32 {
     }
 }
 
+/// Lets USB cameras open through Windows' own camera driver (WPD), so no driver swap with
+/// Zadig is needed. libusb is still tried first for cameras that already use WinUSB.
+pub fn ensure_wpd_transport_registered() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        #[cfg(target_os = "windows")]
+        truongstream_core::ptp::register_fallback_transport(wpd::open);
+    });
+}
+
+#[cfg(target_os = "windows")]
+mod wpd {
+    use std::ffi::CString;
+
+    use truongstream_core::ptp::{response, PtpError, PtpResponse, PtpTransportBackend};
+
+    use super::{ffi, take_c_vec};
+
+    const PHASE_NONE: i32 = 0;
+    const PHASE_IN: i32 = 1;
+    const PHASE_OUT: i32 = 2;
+
+    /// Raw PTP pass-through over Windows Portable Devices (`IPortableDevice` MTP extensions).
+    pub struct WpdPtpBackend {
+        ptr: *mut std::ffi::c_void,
+        tx_id: u32,
+    }
+
+    // The native handle is a free-threaded COM object, and each call joins the MTA itself.
+    unsafe impl Send for WpdPtpBackend {}
+
+    pub fn open(
+        vendor_id: u16,
+        product_id: Option<u16>,
+        serial: Option<&str>,
+    ) -> Result<Box<dyn PtpTransportBackend>, PtpError> {
+        let serial = serial.and_then(|s| CString::new(s).ok());
+        let ptr = unsafe {
+            ffi::ts_win_wpd_open(
+                vendor_id,
+                product_id.unwrap_or(0),
+                serial.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            )
+        };
+        if ptr.is_null() {
+            return Err(PtpError::DeviceNotFound);
+        }
+        Ok(Box::new(WpdPtpBackend { ptr, tx_id: 1 }))
+    }
+
+    impl WpdPtpBackend {
+        fn run(
+            &mut self,
+            opcode: u16,
+            params: &[u32],
+            phase: i32,
+            data: &[u8],
+        ) -> Result<(Vec<u8>, PtpResponse), PtpError> {
+            let mut out_data: *mut u8 = std::ptr::null_mut();
+            let mut out_len = 0u32;
+            let mut code = 0u16;
+            let mut resp_params = [0u32; 5];
+            let mut n_resp = 0u32;
+            let hr = unsafe {
+                ffi::ts_win_wpd_command(
+                    self.ptr,
+                    opcode,
+                    params.as_ptr(),
+                    params.len() as u32,
+                    phase,
+                    data.as_ptr(),
+                    data.len() as u32,
+                    &mut out_data,
+                    &mut out_len,
+                    &mut code,
+                    resp_params.as_mut_ptr(),
+                    &mut n_resp,
+                )
+            };
+            let bytes = unsafe { take_c_vec(out_data, out_len as usize) };
+            if hr < 0 {
+                return Err(wpd_error(opcode, hr));
+            }
+            let tx = self.tx_id;
+            self.tx_id = self.tx_id.wrapping_add(1).max(1);
+            let resp = PtpResponse {
+                code,
+                transaction_id: tx,
+                params: resp_params[..(n_resp as usize).min(5)].to_vec(),
+            };
+            match resp.code {
+                response::OK | response::SESSION_ALREADY_OPEN => Ok((bytes, resp)),
+                response::DEVICE_BUSY => Err(PtpError::DeviceBusy),
+                other => Err(PtpError::ProtocolError {
+                    opcode,
+                    code: other,
+                }),
+            }
+        }
+    }
+
+    /// Windows reports a camera that went away as "device not connected" (0x8007048F)
+    /// or "no such device" (0x800701B1); everything else is a transfer failure.
+    fn wpd_error(opcode: u16, hr: i32) -> PtpError {
+        match hr as u32 {
+            0x8007_048F | 0x8007_01B1 | 0x8007_0015 => PtpError::DeviceNotFound,
+            0x8007_00AA => PtpError::DeviceBusy,
+            other => PtpError::MalformedContainer(format!(
+                "Windows camera driver failed opcode 0x{opcode:04X} (HRESULT 0x{other:08X})"
+            )),
+        }
+    }
+
+    impl PtpTransportBackend for WpdPtpBackend {
+        fn command_nodata(&mut self, opcode: u16, params: &[u32]) -> Result<PtpResponse, PtpError> {
+            self.run(opcode, params, PHASE_NONE, &[]).map(|(_, r)| r)
+        }
+
+        fn command_data_in(
+            &mut self,
+            opcode: u16,
+            params: &[u32],
+        ) -> Result<(Vec<u8>, PtpResponse), PtpError> {
+            self.run(opcode, params, PHASE_IN, &[])
+        }
+
+        fn command_data_out(
+            &mut self,
+            opcode: u16,
+            params: &[u32],
+            data: &[u8],
+        ) -> Result<PtpResponse, PtpError> {
+            self.run(opcode, params, PHASE_OUT, data).map(|(_, r)| r)
+        }
+
+        // Windows' driver numbers transactions itself.
+        fn reset_transaction_ids(&mut self) {
+            self.tx_id = 1;
+        }
+    }
+
+    impl Drop for WpdPtpBackend {
+        fn drop(&mut self) {
+            unsafe { ffi::ts_win_wpd_close(self.ptr) };
+        }
+    }
+}
+
 /// Registers the Windows Media Foundation HDMI capture provider with `truongstream-core`.
 pub fn ensure_hdmi_provider_registered() {
     static INIT: Once = Once::new();
@@ -442,6 +610,7 @@ impl Default for WindowsGpuPipeline {
 impl WindowsGpuPipeline {
     pub fn new() -> Self {
         ensure_hdmi_provider_registered();
+        ensure_wpd_transport_registered();
         let initial_lut = BuiltinLutPreset::Neutral.build_lut();
         #[cfg(target_os = "windows")]
         let native = {
