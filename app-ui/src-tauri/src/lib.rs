@@ -939,9 +939,34 @@ fn spawn_mjpeg_server(state: Arc<AppState>) {
             let app = Arc::clone(&state);
             tauri::async_runtime::spawn(async move {
                 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                let mut req_buf = [0u8; 1024];
-                let n = socket.read(&mut req_buf).await.unwrap_or(0);
+                let mut req_buf = [0u8; 4096];
+                let mut n = 0;
+                let read_headers = async {
+                    while n < req_buf.len() {
+                        match socket.read(&mut req_buf[n..]).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(read) => n += read,
+                        }
+                        if req_buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                };
+                if tokio::time::timeout(Duration::from_secs(5), read_headers)
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
                 let req = std::str::from_utf8(&req_buf[..n]).unwrap_or("");
+                // Only answer requests addressed to this machine by name, so a web page
+                // can't reach the camera feed through a domain that resolves to 127.0.0.1.
+                if !is_local_host_header(req) {
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                    return;
+                }
                 if req.starts_with("GET /frame.jpg") {
                     let jpg = app.mjpeg_out.latest();
                     if jpg.is_empty() {
@@ -953,7 +978,7 @@ fn spawn_mjpeg_server(state: Arc<AppState>) {
                         return;
                     }
                     let header = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\r\n",
                         jpg.len()
                     );
                     let _ = socket.write_all(header.as_bytes()).await;
@@ -978,7 +1003,7 @@ fn spawn_mjpeg_server(state: Arc<AppState>) {
                     sink: app.virtual_cam.clone(),
                 };
 
-                let hdr = b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n\r\n";
+                let hdr = b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nCache-Control: no-store\r\n\r\n";
                 if socket.write_all(hdr).await.is_err() {
                     return;
                 }
@@ -1005,6 +1030,23 @@ fn spawn_mjpeg_server(state: Arc<AppState>) {
             });
         }
     });
+}
+
+/// True when the request's Host header names this machine (127.0.0.1 or localhost).
+fn is_local_host_header(req: &str) -> bool {
+    req.lines()
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("host")
+                .then(|| value.trim())
+        })
+        .is_some_and(|host| {
+            let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
+            name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost")
+        })
 }
 
 /// Restarts TruongStream after installing an update without spawning a duplicate macOS Dock icon.
@@ -1127,6 +1169,17 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feed_server_only_answers_local_host_names() {
+        let req = |host: &str| format!("GET /stream.mjpeg HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        assert!(is_local_host_header(&req("127.0.0.1:49210")));
+        assert!(is_local_host_header(&req("localhost:49210")));
+        assert!(is_local_host_header(&req("LOCALHOST")));
+        assert!(!is_local_host_header(&req("evil.example:49210")));
+        assert!(!is_local_host_header(&req("127.0.0.1.evil.example:49210")));
+        assert!(!is_local_host_header("GET /stream.mjpeg HTTP/1.0\r\n\r\n"));
+    }
 
     #[test]
     fn default_app_state_exposes_neutral_lut_and_1080p_config() {
