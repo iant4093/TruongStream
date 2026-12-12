@@ -20,8 +20,6 @@
     "core:window:allow-set-focus",
     "dialog:default",
     "dialog:allow-open",
-    "updater:default",
-    "process:allow-restart",
     "allow-list-cameras",
     "allow-connect-camera",
     "allow-disconnect-camera",
@@ -38,7 +36,7 @@
     "allow-set-hdmi-input",
     "allow-activate-camera-extension",
     "allow-update-feed-status",
-    "allow-runtime-shutdown-for-update",
-    "allow-restart-app-after-update"
+    "allow-check-update-feed",
+    "allow-install-native-update"
   ]
 }

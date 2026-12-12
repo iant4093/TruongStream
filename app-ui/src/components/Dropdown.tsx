@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
+import { isTopEscapeLayer, popEscapeLayer, pushEscapeLayer } from '../lib/escapeStack';
 
 type Option<T> = readonly [value: T, label: string];
 
@@ -53,7 +54,9 @@ export function Dropdown<T extends string | number>({
         left: Math.max(inset, Math.min(rect.left, window.innerWidth - width - inset)),
         width,
         maxHeight: Math.max(0, Math.min(256, upwards ? above : below)),
-        ...(upwards ? { bottom: window.innerHeight - rect.top + gap } : { top: rect.bottom + gap }),
+        ...(upwards
+          ? { bottom: window.innerHeight - rect.top + gap }
+          : { top: rect.bottom + gap }),
       });
     };
     place();
@@ -73,6 +76,7 @@ export function Dropdown<T extends string | number>({
 
   useEffect(() => {
     if (!open) return;
+    const layer = pushEscapeLayer();
     const dismiss = (event: Event) => {
       if (
         event.target instanceof Node &&
@@ -82,11 +86,22 @@ export function Dropdown<T extends string | number>({
         setOpen(false);
       }
     };
+    const onDocKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape' && isTopEscapeLayer(layer)) {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+        trigger.current?.focus();
+      }
+    };
     document.addEventListener('pointerdown', dismiss);
     document.addEventListener('focusin', dismiss);
+    document.addEventListener('keydown', onDocKeyDown);
     return () => {
       document.removeEventListener('pointerdown', dismiss);
       document.removeEventListener('focusin', dismiss);
+      document.removeEventListener('keydown', onDocKeyDown);
+      popEscapeLayer(layer);
     };
   }, [open]);
 
@@ -120,12 +135,20 @@ export function Dropdown<T extends string | number>({
     } else if (open && (key === 'Enter' || key === ' ')) {
       event.preventDefault();
       choose(active);
-    } else if (key.length === 1 && key !== ' ' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    } else if (
+      key.length === 1 &&
+      key !== ' ' &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey
+    ) {
       const now = Date.now();
       const previous = now - search.current.time < 650 ? search.current.prefix : '';
       const prefix = previous + key.toLocaleLowerCase();
       search.current = { prefix, time: now };
-      const match = options.findIndex(([, text]) => text.toLocaleLowerCase().startsWith(prefix));
+      const match = options.findIndex(([, text]) =>
+        text.toLocaleLowerCase().startsWith(prefix),
+      );
       if (match >= 0) {
         event.preventDefault();
         setActive(match);
@@ -158,10 +181,17 @@ export function Dropdown<T extends string | number>({
       </button>
       {open &&
         createPortal(
-          <ul ref={menu} id={id} role="listbox" aria-label={label} className="dropdown-menu" style={position}>
+          <ul
+            ref={menu}
+            id={id}
+            role="listbox"
+            aria-label={label}
+            className="dropdown-menu"
+            style={position}
+          >
             {options.map(([key, text], index) => (
               <li
-                key={String(key)}
+                key={key}
                 id={`${id}-${index}`}
                 role="option"
                 aria-selected={key === value}

@@ -21,7 +21,7 @@ truongstream-windows = { path = "../../platform-windows" }
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
 tauri-plugin-updater.workspace = true
-tauri-plugin-process.workspace = true
+tauri-plugin-single-instance.workspace = true
 reqwest.workspace = true
 tokio.workspace = true
 serde.workspace = true

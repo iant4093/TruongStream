@@ -211,3 +211,5 @@ The updater signing key is stored as the `TAURI_SIGNING_PRIVATE_KEY` repository 
 ```
 
 TruongStream is an independent project and is not affiliated with or endorsed by Canon, Sony, Nikon, or Fujifilm.
+
+TruongStream is licensed under the [MIT License](LICENSE).

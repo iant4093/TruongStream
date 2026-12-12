@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
-use tauri::{Manager, RunEvent, State};
+use tauri::{Emitter, Manager, RunEvent, State};
+use tauri_plugin_updater::UpdaterExt;
 use tracing::{info, warn};
 use truongstream_core::drivers::{
     discover_usb_cameras, open_usb_driver, CameraBrand, CameraCapabilities, CameraPropertyId,
@@ -866,15 +867,109 @@ async fn update_feed_status(app: tauri::AppHandle) -> String {
     }
 }
 
+const UPDATE_FEED_TIMEOUT: Duration = Duration::from_secs(20);
+static UPDATE_INSTALLING: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FeedUpdate {
+    version: String,
+    current_version: String,
+    date: Option<String>,
+    notes: Option<String>,
+}
+
+/// Reads `latest.json` and returns the newer release it offers, if any. The window holds no
+/// `updater` or `process` plugin permission: these commands are its only way to update.
 #[tauri::command]
-async fn runtime_shutdown_for_update(state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    let app = Arc::clone(&state);
-    tokio::task::spawn_blocking(move || {
-        app.shutdown_camera();
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(())
+async fn check_update_feed(app: tauri::AppHandle) -> Result<Option<FeedUpdate>, String> {
+    let updater = app
+        .updater_builder()
+        .timeout(UPDATE_FEED_TIMEOUT)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let update = updater.check().await.map_err(|e| e.to_string())?;
+    Ok(update.map(|u| FeedUpdate {
+        date: u
+            .raw_json
+            .get("pub_date")
+            .and_then(|d| d.as_str())
+            .map(str::to_owned),
+        version: u.version,
+        current_version: u.current_version,
+        notes: u.body,
+    }))
+}
+
+/// Downloads and verifies the update, then closes the camera session, installs and restarts.
+/// Progress goes out as `desktop-update-progress` events, at most every 256 KiB.
+#[tauri::command]
+async fn install_native_update(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    if UPDATE_INSTALLING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("An update is already being installed.".into());
+    }
+    struct Unlock;
+    impl Drop for Unlock {
+        fn drop(&mut self) {
+            UPDATE_INSTALLING.store(false, Ordering::SeqCst);
+        }
+    }
+    let _unlock = Unlock;
+
+    let exit_app = app.clone();
+    let updater = app
+        .updater_builder()
+        .timeout(UPDATE_FEED_TIMEOUT)
+        .on_before_exit(move || {
+            // Windows: the installer is about to replace TruongStream.exe.
+            exit_app.state::<Arc<AppState>>().shutdown_camera();
+            exit_app.cleanup_before_exit();
+        })
+        .build()
+        .map_err(|e| e.to_string())?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "No update is available.".to_string())?;
+
+    // Download (and verify) first, so a failed download leaves the camera running.
+    let sent = Arc::new(AtomicU64::new(0));
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let progress_app = app.clone();
+    let (dl, last) = (Arc::clone(&downloaded), Arc::clone(&sent));
+    let bytes = update
+        .download(
+            move |chunk, total| {
+                let now = dl.fetch_add(chunk as u64, Ordering::Relaxed) + chunk as u64;
+                if now.saturating_sub(last.load(Ordering::Relaxed)) >= 256 * 1024
+                    || total.is_some_and(|t| now >= t)
+                {
+                    last.store(now, Ordering::Relaxed);
+                    let _ = progress_app.emit(
+                        "desktop-update-progress",
+                        serde_json::json!({ "downloaded": now, "total": total }),
+                    );
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // Stop live view and close the PTP USB session before the app binary is replaced.
+    let camera = Arc::clone(&state);
+    tokio::task::spawn_blocking(move || camera.shutdown_camera())
+        .await
+        .map_err(|e| e.to_string())?;
+    update.install(bytes).map_err(|e| e.to_string())?;
+    relaunch_after_update(&app);
 }
 
 fn window_hidden(handle: &tauri::AppHandle) -> bool {
@@ -1050,13 +1145,6 @@ fn is_local_host_header(req: &str) -> bool {
 }
 
 /// Restarts TruongStream after installing an update without spawning a duplicate macOS Dock icon.
-#[tauri::command]
-fn restart_app_after_update(app: tauri::AppHandle) {
-    let state = app.state::<Arc<AppState>>();
-    state.shutdown_camera();
-    relaunch_after_update(&app);
-}
-
 fn relaunch_after_update(app: &tauri::AppHandle) -> ! {
     #[cfg(target_os = "macos")]
     {
@@ -1122,13 +1210,22 @@ pub fn run() {
         )
         .init();
 
-    let state = Arc::new(AppState::default());
     let app = tauri::Builder::default()
+        // Must be the first plugin: a second launch focuses the open window and exits before it
+        // touches the camera, the feed server port or the virtual camera.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
-        .manage(Arc::clone(&state))
         .setup(|app| {
+            // Built here, after the single-instance check, so a second launch never opens the
+            // GPU pipeline or the virtual camera sink.
+            app.manage(Arc::new(AppState::default()));
             let st = app.state::<Arc<AppState>>();
             spawn_mjpeg_server(Arc::clone(&st));
             spawn_frame_pipeline(Arc::clone(&st), app.handle().clone());
@@ -1152,16 +1249,17 @@ pub fn run() {
             set_hdmi_input,
             activate_camera_extension,
             update_feed_status,
-            runtime_shutdown_for_update,
-            restart_app_after_update,
+            check_update_feed,
+            install_native_update,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build TruongStream Tauri app");
 
     app.run(|app_handle, event| {
         if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
-            let state = app_handle.state::<Arc<AppState>>();
-            state.shutdown_camera();
+            if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
+                state.shutdown_camera();
+            }
         }
     });
 }
