@@ -10,7 +10,6 @@ use super::{
 };
 use crate::ptp::{
     opcode, retry_on_device_busy, PtpDevicePropDesc, PtpSession, PtpTransportBackend,
-    UsbPtpTransport,
 };
 
 pub const NIKON_VID: u16 = 0x04B0;
@@ -36,7 +35,7 @@ pub mod nikon_prop {
 }
 
 /// Nikon Z/D-series USB PTP driver.
-pub struct NikonDriver<T: PtpTransportBackend = UsbPtpTransport> {
+pub struct NikonDriver<T: PtpTransportBackend = Box<dyn PtpTransportBackend>> {
     session: PtpSession<T>,
     capabilities: CameraCapabilities,
     prop_data_types: HashMap<CameraPropertyId, u16>,
@@ -44,9 +43,9 @@ pub struct NikonDriver<T: PtpTransportBackend = UsbPtpTransport> {
     frame_seq: u64,
 }
 
-impl NikonDriver<UsbPtpTransport> {
+impl NikonDriver<Box<dyn PtpTransportBackend>> {
     pub fn open_usb(product_id: Option<u16>, serial: Option<&str>) -> anyhow::Result<Self> {
-        let transport = UsbPtpTransport::open_matching(NIKON_VID, product_id, serial)?;
+        let transport = crate::ptp::open_camera_transport(NIKON_VID, product_id, serial)?;
         Ok(Self::new(transport))
     }
 }

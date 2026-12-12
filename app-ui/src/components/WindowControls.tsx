@@ -15,7 +15,6 @@ interface WindowControlsProps {
 export const WindowControls: React.FC<WindowControlsProps> = ({ variant }) => {
   const resolvedVariant = variant ?? (isWindowsPlatform() ? 'windows' : 'macos');
   const [isMaximized, setIsMaximized] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
     if (resolvedVariant !== 'windows') return;
@@ -23,13 +22,9 @@ export const WindowControls: React.FC<WindowControlsProps> = ({ variant }) => {
     const syncState = async () => {
       try {
         const w = getCurrentWindow();
-        const [max, full] = await Promise.all([
-          w.isMaximized ? w.isMaximized() : Promise.resolve(false),
-          w.isFullscreen ? w.isFullscreen() : Promise.resolve(false),
-        ]);
+        const max = w.isMaximized ? await w.isMaximized() : false;
         if (mounted) {
           setIsMaximized(Boolean(max));
-          setIsFullscreen(Boolean(full));
         }
       } catch {
         // Browser preview fallback
@@ -106,29 +101,6 @@ export const WindowControls: React.FC<WindowControlsProps> = ({ variant }) => {
               />
             </svg>
           )}
-        </button>
-
-        <button
-          type="button"
-          aria-label="Toggle fullscreen"
-          title={isFullscreen ? 'Exit Fullscreen (F11)' : 'Fullscreen (F11)'}
-          className={`win-control-btn${isFullscreen ? ' is-active-fullscreen' : ''}`}
-          onClick={run(async (w) => {
-            const full = await w.isFullscreen();
-            await w.setFullscreen(!full);
-            setIsFullscreen(!full);
-          })}
-        >
-          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-            <path
-              d="M1.5 4V1.5H4M6 1.5H8.5V4M8.5 6V8.5H6M4 8.5H1.5V6"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.05"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
         </button>
 
         <button

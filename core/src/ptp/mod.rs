@@ -418,6 +418,74 @@ pub trait PtpTransportBackend: Send {
     fn reset_pipe(&mut self) {}
 }
 
+impl PtpTransportBackend for Box<dyn PtpTransportBackend> {
+    fn command_nodata(&mut self, opcode: u16, params: &[u32]) -> Result<PtpResponse, PtpError> {
+        (**self).command_nodata(opcode, params)
+    }
+    fn command_data_in(
+        &mut self,
+        opcode: u16,
+        params: &[u32],
+    ) -> Result<(Vec<u8>, PtpResponse), PtpError> {
+        (**self).command_data_in(opcode, params)
+    }
+    fn command_data_out(
+        &mut self,
+        opcode: u16,
+        params: &[u32],
+        data: &[u8],
+    ) -> Result<PtpResponse, PtpError> {
+        (**self).command_data_out(opcode, params, data)
+    }
+    fn poll_interrupt(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, PtpError> {
+        (**self).poll_interrupt(timeout)
+    }
+    fn reset_transaction_ids(&mut self) {
+        (**self).reset_transaction_ids()
+    }
+    fn reset_pipe(&mut self) {
+        (**self).reset_pipe()
+    }
+}
+
+/// Opens a camera through the operating system's own camera driver when libusb can't
+/// (on Windows, the built-in MTP/PTP driver), so no driver swap is needed.
+pub type FallbackTransportOpener = fn(
+    vendor_id: u16,
+    product_id: Option<u16>,
+    serial: Option<&str>,
+) -> Result<Box<dyn PtpTransportBackend>, PtpError>;
+
+static FALLBACK_OPENER: std::sync::OnceLock<FallbackTransportOpener> = std::sync::OnceLock::new();
+
+/// Registers the platform's fallback transport, tried when libusb can't open a camera.
+pub fn register_fallback_transport(opener: FallbackTransportOpener) {
+    let _ = FALLBACK_OPENER.set(opener);
+}
+
+/// Opens a camera over libusb, or through the platform's own driver when libusb can't.
+/// On failure the libusb error is returned, so callers can still explain what went wrong.
+pub fn open_camera_transport(
+    vendor_id: u16,
+    product_id: Option<u16>,
+    serial: Option<&str>,
+) -> Result<Box<dyn PtpTransportBackend>, PtpError> {
+    let usb_err = match UsbPtpTransport::open_matching(vendor_id, product_id, serial) {
+        Ok(transport) => return Ok(Box::new(transport)),
+        Err(err) => err,
+    };
+    if let Some(opener) = FALLBACK_OPENER.get() {
+        match opener(vendor_id, product_id, serial) {
+            Ok(transport) => {
+                debug!("opened camera through the system camera driver");
+                return Ok(transport);
+            }
+            Err(err) => warn!(error = %err, "system camera driver could not open the camera"),
+        }
+    }
+    Err(usb_err)
+}
+
 /// Live USB PTP transport backed by `rusb` / `libusb-1.0`.
 pub struct UsbPtpTransport {
     handle: rusb::DeviceHandle<GlobalContext>,

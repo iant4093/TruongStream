@@ -9,7 +9,6 @@ use super::{
 };
 use crate::ptp::{
     opcode, retry_on_device_busy, PtpDevicePropDesc, PtpSession, PtpTransportBackend,
-    UsbPtpTransport,
 };
 
 pub const FUJIFILM_VID: u16 = 0x04CB;
@@ -26,7 +25,7 @@ pub mod fuji_prop {
 }
 
 /// Fujifilm X / GFX USB PTP driver with Film Simulation support.
-pub struct FujifilmDriver<T: PtpTransportBackend = UsbPtpTransport> {
+pub struct FujifilmDriver<T: PtpTransportBackend = Box<dyn PtpTransportBackend>> {
     session: PtpSession<T>,
     capabilities: CameraCapabilities,
     prop_data_types: HashMap<CameraPropertyId, u16>,
@@ -34,9 +33,9 @@ pub struct FujifilmDriver<T: PtpTransportBackend = UsbPtpTransport> {
     frame_seq: u64,
 }
 
-impl FujifilmDriver<UsbPtpTransport> {
+impl FujifilmDriver<Box<dyn PtpTransportBackend>> {
     pub fn open_usb(product_id: Option<u16>, serial: Option<&str>) -> anyhow::Result<Self> {
-        let transport = UsbPtpTransport::open_matching(FUJIFILM_VID, product_id, serial)?;
+        let transport = crate::ptp::open_camera_transport(FUJIFILM_VID, product_id, serial)?;
         Ok(Self::new(transport))
     }
 }

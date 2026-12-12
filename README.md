@@ -71,7 +71,7 @@ Screenshots show the Studio UI in the browser preview (`Canon EOS R7` USB PTP se
 - Dynamic capability discovery: parses camera availability tables (`0xC18A` on Canon, `SDIO_GetAllExtDevicePropInfo` on Sony, `GetDevicePropDesc` on Nikon/Fujifilm) on connect without hardcoding shutter speeds, apertures, or ISOs
 - Two-way physical dial sync: turning an ISO, shutter, or aperture dial on the camera body updates the Studio UI in real time, with Manual (`M`) dial validation
 - `Auto (180° Rule)` shutter speed mode (`1/60` at 30 FPS, `1/125` at 60 FPS), tap-to-focus coordinate mapping with `1-Point AF`, `One-Shot` / `AF-C` switching, manual focus step nudges, and one-click reset back to `Whole Area AF`
-- OS conflict handling: detects competing `ptpcamerad` / `mscamerad-xpc` locks on macOS; on Windows, USB cameras currently need the WinUSB driver (installed once with [Zadig](https://zadig.akeo.ie/)), and the app says so if it is missing
+- OS conflict handling: detects competing `ptpcamerad` / `mscamerad-xpc` locks on macOS; on Windows, USB cameras open through Windows' own camera driver (Windows Portable Devices), so no driver install is needed; a camera already set up with WinUSB keeps using it
 
 **Uncompressed 1080p / 4K HDMI & Hybrid Mode**
 
@@ -113,7 +113,7 @@ Download the latest installers from [GitHub Releases](https://github.com/iant409
 
 1. Download [TruongStream-Windows-Setup.exe](https://github.com/iant4093/TruongStream/releases/latest/download/TruongStream-Windows-Setup.exe) and run it.
 2. If SmartScreen appears, choose **More info › Run anyway**. The installer is not code-signed.
-3. For a USB camera, install the WinUSB driver for it once with [Zadig](https://zadig.akeo.ie/): plug the camera in and switch it on, pick it in Zadig (Options › List All Devices if it is missing), choose **WinUSB** and click **Replace Driver**. HDMI capture cards need nothing extra.
+3. Plug in a USB camera set to **PC Remote** (or PTP) mode and switch it on. No driver install is needed. HDMI capture cards need nothing extra either.
 4. For OBS, Zoom or Teams, add the **Local MJPEG Stream** (`http://127.0.0.1:49210/stream.mjpeg`) to OBS as a Media or Browser Source, then start OBS Virtual Camera. The built-in Windows virtual camera is not available yet.
 
 Installed copies check GitHub Releases from **System › Updates**, display release notes, and install updates cleanly after closing active camera sessions and verifying the Minisign signature.

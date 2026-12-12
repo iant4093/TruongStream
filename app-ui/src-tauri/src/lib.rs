@@ -1238,6 +1238,9 @@ pub fn run() {
         .setup(|app| {
             // Built here, after the single-instance check, so a second launch never opens the
             // GPU pipeline or the virtual camera sink.
+            // USB cameras open through Windows' own driver when WinUSB isn't installed.
+            #[cfg(target_os = "windows")]
+            truongstream_windows::ensure_wpd_transport_registered();
             app.manage(Arc::new(AppState::default()));
             let st = app.state::<Arc<AppState>>();
             spawn_mjpeg_server(Arc::clone(&st));
