@@ -106,6 +106,19 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [cleanOutputMode, setCleanOutputMode]);
 
+  // Command+comma on a Mac, Ctrl+comma on Windows: opens the System tab, where the settings are.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== ',' || e.repeat || e.altKey || e.shiftKey || !(e.metaKey || e.ctrlKey)) return;
+      e.preventDefault();
+      const store = useStreamStore.getState();
+      store.setCleanOutputMode(false);
+      store.setActiveTab('system');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   useEffect(() => {
     if (!streaming) return;
     let active = true;
