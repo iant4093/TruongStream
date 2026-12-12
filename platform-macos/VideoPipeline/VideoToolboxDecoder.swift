@@ -660,51 +660,55 @@ public func tsMacosPipelineProcessJpeg(
     _ outFullPtr: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?,
     _ outFullLen: UnsafeMutablePointer<Int>?
 ) -> Bool {
-    guard let ptr, let jpegPtr, jpegLen > 0 else { return false }
-    let pipeline = Unmanaged<VideoToolboxLutPipeline>.fromOpaque(ptr).takeUnretainedValue()
-    let start = DispatchTime.now().uptimeNanoseconds
+    // Called on the app's own frame threads, which have no autorelease pool, so
+    // per-frame Core Image and Metal objects would pile up for the whole session.
+    return autoreleasepool { () -> Bool in
+        guard let ptr, let jpegPtr, jpegLen > 0 else { return false }
+        let pipeline = Unmanaged<VideoToolboxLutPipeline>.fromOpaque(ptr).takeUnretainedValue()
+        let start = DispatchTime.now().uptimeNanoseconds
 
-    let jpegData = Data(bytes: jpegPtr, count: jpegLen)
-    guard let srcBuffer = pipeline.decodeJpegToPixelBuffer(
-        jpegData,
-        width: Int32(widthHint),
-        height: Int32(heightHint)
-    ) else {
-        return false
+        let jpegData = Data(bytes: jpegPtr, count: jpegLen)
+        guard let srcBuffer = pipeline.decodeJpegToPixelBuffer(
+            jpegData,
+            width: Int32(widthHint),
+            height: Int32(heightHint)
+        ) else {
+            return false
+        }
+
+        return runPipelineExport(
+            pipeline: pipeline,
+            srcBuffer: srcBuffer,
+            startNs: start,
+            targetWidth: targetWidth,
+            targetHeight: targetHeight,
+            intensity: intensity,
+            mirrorH: mirrorH,
+            flipV: flipV,
+            cropZoom: cropZoom,
+            domMinR: domMinR,
+            domMinG: domMinG,
+            domMinB: domMinB,
+            domMaxR: domMaxR,
+            domMaxG: domMaxG,
+            domMaxB: domMaxB,
+            wantNv12Bytes: wantNv12Bytes,
+            wantPreviewJpeg: wantPreviewJpeg,
+            wantFullJpeg: wantFullJpeg,
+            outWidth: outWidth,
+            outHeight: outHeight,
+            outIoSurfaceId: outIoSurfaceId,
+            outGpuMs: outGpuMs,
+            outYPtr: outYPtr,
+            outYLen: outYLen,
+            outUvPtr: outUvPtr,
+            outUvLen: outUvLen,
+            outPreviewPtr: outPreviewPtr,
+            outPreviewLen: outPreviewLen,
+            outFullPtr: outFullPtr,
+            outFullLen: outFullLen
+        )
     }
-
-    return runPipelineExport(
-        pipeline: pipeline,
-        srcBuffer: srcBuffer,
-        startNs: start,
-        targetWidth: targetWidth,
-        targetHeight: targetHeight,
-        intensity: intensity,
-        mirrorH: mirrorH,
-        flipV: flipV,
-        cropZoom: cropZoom,
-        domMinR: domMinR,
-        domMinG: domMinG,
-        domMinB: domMinB,
-        domMaxR: domMaxR,
-        domMaxG: domMaxG,
-        domMaxB: domMaxB,
-        wantNv12Bytes: wantNv12Bytes,
-        wantPreviewJpeg: wantPreviewJpeg,
-        wantFullJpeg: wantFullJpeg,
-        outWidth: outWidth,
-        outHeight: outHeight,
-        outIoSurfaceId: outIoSurfaceId,
-        outGpuMs: outGpuMs,
-        outYPtr: outYPtr,
-        outYLen: outYLen,
-        outUvPtr: outUvPtr,
-        outUvLen: outUvLen,
-        outPreviewPtr: outPreviewPtr,
-        outPreviewLen: outPreviewLen,
-        outFullPtr: outFullPtr,
-        outFullLen: outFullLen
-    )
 }
 
 @_cdecl("ts_macos_pipeline_process_bgra")
@@ -742,51 +746,55 @@ public func tsMacosPipelineProcessBgra(
     _ outFullPtr: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?,
     _ outFullLen: UnsafeMutablePointer<Int>?
 ) -> Bool {
-    guard let ptr, let bgraPtr, srcWidth >= 2, srcHeight >= 2 else { return false }
-    let pipeline = Unmanaged<VideoToolboxLutPipeline>.fromOpaque(ptr).takeUnretainedValue()
-    let start = DispatchTime.now().uptimeNanoseconds
+    // Called on the app's own frame threads, which have no autorelease pool, so
+    // per-frame Core Image and Metal objects would pile up for the whole session.
+    return autoreleasepool { () -> Bool in
+        guard let ptr, let bgraPtr, srcWidth >= 2, srcHeight >= 2 else { return false }
+        let pipeline = Unmanaged<VideoToolboxLutPipeline>.fromOpaque(ptr).takeUnretainedValue()
+        let start = DispatchTime.now().uptimeNanoseconds
 
-    guard let srcBuffer = pipeline.createBgraPixelBuffer(
-        from: bgraPtr,
-        length: bgraLen,
-        width: Int(srcWidth),
-        height: Int(srcHeight)
-    ) else {
-        return false
+        guard let srcBuffer = pipeline.createBgraPixelBuffer(
+            from: bgraPtr,
+            length: bgraLen,
+            width: Int(srcWidth),
+            height: Int(srcHeight)
+        ) else {
+            return false
+        }
+
+        return runPipelineExport(
+            pipeline: pipeline,
+            srcBuffer: srcBuffer,
+            startNs: start,
+            targetWidth: targetWidth,
+            targetHeight: targetHeight,
+            intensity: intensity,
+            mirrorH: mirrorH,
+            flipV: flipV,
+            cropZoom: cropZoom,
+            domMinR: domMinR,
+            domMinG: domMinG,
+            domMinB: domMinB,
+            domMaxR: domMaxR,
+            domMaxG: domMaxG,
+            domMaxB: domMaxB,
+            wantNv12Bytes: wantNv12Bytes,
+            wantPreviewJpeg: wantPreviewJpeg,
+            wantFullJpeg: wantFullJpeg,
+            outWidth: outWidth,
+            outHeight: outHeight,
+            outIoSurfaceId: outIoSurfaceId,
+            outGpuMs: outGpuMs,
+            outYPtr: outYPtr,
+            outYLen: outYLen,
+            outUvPtr: outUvPtr,
+            outUvLen: outUvLen,
+            outPreviewPtr: outPreviewPtr,
+            outPreviewLen: outPreviewLen,
+            outFullPtr: outFullPtr,
+            outFullLen: outFullLen
+        )
     }
-
-    return runPipelineExport(
-        pipeline: pipeline,
-        srcBuffer: srcBuffer,
-        startNs: start,
-        targetWidth: targetWidth,
-        targetHeight: targetHeight,
-        intensity: intensity,
-        mirrorH: mirrorH,
-        flipV: flipV,
-        cropZoom: cropZoom,
-        domMinR: domMinR,
-        domMinG: domMinG,
-        domMinB: domMinB,
-        domMaxR: domMaxR,
-        domMaxG: domMaxG,
-        domMaxB: domMaxB,
-        wantNv12Bytes: wantNv12Bytes,
-        wantPreviewJpeg: wantPreviewJpeg,
-        wantFullJpeg: wantFullJpeg,
-        outWidth: outWidth,
-        outHeight: outHeight,
-        outIoSurfaceId: outIoSurfaceId,
-        outGpuMs: outGpuMs,
-        outYPtr: outYPtr,
-        outYLen: outYLen,
-        outUvPtr: outUvPtr,
-        outUvLen: outUvLen,
-        outPreviewPtr: outPreviewPtr,
-        outPreviewLen: outPreviewLen,
-        outFullPtr: outFullPtr,
-        outFullLen: outFullLen
-    )
 }
 
 private final class ExtensionActivationDelegate: NSObject, OSSystemExtensionRequestDelegate {
@@ -1096,15 +1104,19 @@ public func ts_macos_hdmi_next_frame(
     _ outHeight: UnsafeMutablePointer<UInt32>?,
     _ outSeq: UnsafeMutablePointer<UInt64>?
 ) -> Bool {
-    guard let ptr else { return false }
-    let session = Unmanaged<MacOsHdmiCaptureSession>.fromOpaque(ptr).takeUnretainedValue()
-    return session.nextFrame(
-        outPtr: outBgraPtr,
-        outLen: outBgraLen,
-        outWidth: outWidth,
-        outHeight: outHeight,
-        outSeq: outSeq
-    )
+    // Called on the app's own frame threads, which have no autorelease pool, so
+    // per-frame Core Image and Metal objects would pile up for the whole session.
+    return autoreleasepool { () -> Bool in
+        guard let ptr else { return false }
+        let session = Unmanaged<MacOsHdmiCaptureSession>.fromOpaque(ptr).takeUnretainedValue()
+        return session.nextFrame(
+            outPtr: outBgraPtr,
+            outLen: outBgraLen,
+            outWidth: outWidth,
+            outHeight: outHeight,
+            outSeq: outSeq
+        )
+    }
 }
 
 @_cdecl("ts_macos_hdmi_close")
