@@ -30,7 +30,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 jpeg-encoder = { version = "0.7", features = ["simd"] }
 libc = "0.2"
 ctrlc = "3.4"
-tauri = { version = "2.2", features = ["macos-private-api"] }
+tauri = { version = "2.2", features = ["macos-private-api", "tray-icon", "image-png"] }
 tauri-build = { version = "2", features = [] }
 tauri-plugin-dialog = "2.2"
 tauri-plugin-updater = "2.2"

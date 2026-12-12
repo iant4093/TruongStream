@@ -17,6 +17,7 @@ use truongstream_core::lut::{
 use truongstream_core::ring_buffer::MailboxRingBuffer;
 
 mod mjpeg_output;
+mod tray;
 use mjpeg_output::{FullFrameEncoder, JpegOutput};
 
 #[cfg(target_os = "windows")]
@@ -265,7 +266,13 @@ impl AppState {
             self.gpu_pipeline.set_settings(settings);
         }
 
-        let processed = self.gpu_pipeline.process_live_frame(&frame, false)?;
+        // Windows hands the virtual camera NV12 bytes, read back only while an app is
+        // watching it (30 a second at most). macOS shares the GPU surface instead.
+        #[cfg(target_os = "windows")]
+        let want_nv12 = self.virtual_cam.wants_frame();
+        #[cfg(not(target_os = "windows"))]
+        let want_nv12 = false;
+        let processed = self.gpu_pipeline.process_live_frame(&frame, want_nv12)?;
 
         // The camera may have been disconnected or swapped while this frame was being
         // graded; don't let a stale frame land on the outputs after that.
@@ -285,6 +292,15 @@ impl AppState {
                 "Uncompressed HDMI"
             });
 
+        #[cfg(target_os = "windows")]
+        if want_nv12 {
+            self.virtual_cam.push_nv12(
+                &processed.y_plane,
+                &processed.uv_plane,
+                processed.width,
+                processed.height,
+            );
+        }
         self.virtual_cam.publish_surface(
             processed.iosurface_id,
             processed.width,
@@ -359,6 +375,34 @@ impl AppState {
             .lock()
             .as_ref()
             .is_some_and(|w| w.is_streaming())
+    }
+
+    /// What the tray menu shows: the camera and how many apps are using its picture.
+    fn tray_status_lines(&self) -> (String, String) {
+        let camera = match self.session.lock().as_ref() {
+            None => String::from("No camera"),
+            Some(worker) => {
+                let caps = worker.capabilities();
+                let name = if caps.camera_model.trim().is_empty() {
+                    String::from("Camera")
+                } else {
+                    caps.camera_model.trim().to_string()
+                };
+                if self.sensor_sleeping.load(Ordering::Relaxed) {
+                    format!("{name}: sleeping")
+                } else if worker.is_streaming() {
+                    format!("{name}: live")
+                } else {
+                    format!("{name}: connected")
+                }
+            }
+        };
+        let viewers = match self.consumer_count() {
+            0 => String::from("Nothing is using the camera"),
+            1 => String::from("In use by 1 app"),
+            n => format!("In use by {n} apps"),
+        };
+        (camera, viewers)
     }
 
     fn consumer_count(&self) -> u32 {
@@ -829,9 +873,14 @@ async fn set_hdmi_input(
     .map_err(|e| e.to_string())?
 }
 
+/// The virtual camera button. On Windows the first use waits on the admin prompt, so it
+/// runs off the UI thread.
 #[tauri::command]
-fn activate_camera_extension(state: State<'_, Arc<AppState>>) -> String {
-    state.virtual_cam.activate_camera_extension()
+async fn activate_camera_extension(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    let app = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || app.virtual_cam.activate_camera_extension())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1012,7 +1061,11 @@ fn spawn_frame_pipeline(state: Arc<AppState>, handle: tauri::AppHandle) {
                     if state.session.lock().is_some() {
                         state.update_auto_sleep(window_hidden(&handle), &mut idle_since);
                     } else {
+                        state.virtual_cam.poll_consumers();
                         idle_since = None;
+                    }
+                    if let Some(tray) = handle.try_state::<Arc<tray::TrayStatus>>() {
+                        tray.refresh(&state);
                     }
                 }
             }
@@ -1221,11 +1274,7 @@ pub fn run() {
         // Must be the first plugin: a second launch focuses the open window and exits before it
         // touches the camera, the feed server port or the virtual camera.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            tray::show_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1242,7 +1291,54 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             truongstream_windows::ensure_wpd_transport_registered();
             app.manage(Arc::new(AppState::default()));
+            let has_tray = match tray::setup_system_tray(app.handle()) {
+                Ok(()) => true,
+                Err(err) => {
+                    warn!(error = %err, "could not add the tray icon");
+                    false
+                }
+            };
+            // Closing the window hides it; the camera, the feed and the virtual camera keep
+            // running until Quit in the tray (Windows) or menu bar (macOS). Without a tray icon
+            // there'd be no way back, so closing quits as before.
+            if let Some(window) = app.get_webview_window("main").filter(|_| has_tray) {
+                let main_win = window.clone();
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        if !main_win.is_fullscreen().unwrap_or(false) {
+                            let _ = tauri_plugin_window_state::AppHandleExt::save_window_state(
+                                main_win.app_handle(),
+                                WINDOW_STATE,
+                            );
+                        }
+                        #[cfg(target_os = "macos")]
+                        if main_win.is_fullscreen().unwrap_or(false) {
+                            let _ = main_win.set_fullscreen(false);
+                            // Leave the full-screen Space before hiding, or macOS shows an empty one.
+                            let win_later = main_win.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(650));
+                                let _ = win_later.hide();
+                            });
+                            return;
+                        }
+                        let _ = main_win.hide();
+                    }
+                });
+            }
             let st = app.state::<Arc<AppState>>();
+            // Once set up, the Windows virtual camera is there for Zoom or Teams whenever
+            // TruongStream runs, with or without a camera connected.
+            #[cfg(target_os = "windows")]
+            {
+                let state = Arc::clone(&st);
+                std::thread::spawn(move || {
+                    if let Err(reason) = state.virtual_cam.ensure_started() {
+                        tracing::debug!(%reason, "Windows virtual camera not started at launch");
+                    }
+                });
+            }
             spawn_mjpeg_server(Arc::clone(&st));
             spawn_frame_pipeline(Arc::clone(&st), app.handle().clone());
             Ok(())
@@ -1271,12 +1367,20 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("failed to build TruongStream Tauri app");
 
-    app.run(|app_handle, event| {
-        if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
+    app.run(|app_handle, event| match event {
+        RunEvent::Exit | RunEvent::ExitRequested { .. } => {
             if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
                 state.shutdown_camera();
+                #[cfg(target_os = "windows")]
+                state.virtual_cam.shutdown();
             }
         }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => tray::show_main_window(app_handle),
+        _ => {}
     });
 }
 

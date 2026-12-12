@@ -56,6 +56,7 @@ export const RightInspector: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [extMsg, setExtMsg] = useState<string | null>(null);
+  const [extBusy, setExtBusy] = useState(false);
   const [version, setVersion] = useState<string | null>(null);
   const [update, setUpdate] = useState<AvailableUpdate | null>(availableUpdate());
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
@@ -95,11 +96,14 @@ export const RightInspector: React.FC = () => {
   };
 
   const triggerExtActivation = async () => {
+    setExtBusy(true);
     try {
       const msg = await invoke<string>('activate_camera_extension');
       setExtMsg(msg);
     } catch (err) {
       setExtMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExtBusy(false);
     }
   };
 
@@ -489,11 +493,16 @@ export const RightInspector: React.FC = () => {
                 <button
                   type="button"
                   className="button"
+                  disabled={extBusy}
                   onClick={() => void triggerExtActivation()}
                 >
                   <ShieldCheck size={13} />
                   <span>
-                    {isWindows ? 'Use in Zoom or Teams' : 'Activate macOS Camera Extension'}
+                    {isWindows
+                      ? telemetry?.virtualCam.active
+                        ? 'Virtual camera is on'
+                        : 'Turn on virtual camera'
+                      : 'Activate macOS Camera Extension'}
                   </span>
                 </button>
                 {extMsg && (
@@ -516,7 +525,7 @@ export const RightInspector: React.FC = () => {
                 <div className="diag-row">
                   <span>Virtual Sink</span>
                   <Badge tone={telemetry?.virtualCam.active ? 'ok' : 'muted'}>
-                    {telemetry?.virtualCam.backend ?? (isWindows ? 'Not on Windows yet' : 'CoreMediaIO')}
+                    {telemetry?.virtualCam.backend ?? (isWindows ? 'Off' : 'CoreMediaIO')}
                   </Badge>
                 </div>
                 {!isWindows && (
