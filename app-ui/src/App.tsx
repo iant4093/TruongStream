@@ -64,7 +64,9 @@ export const App: React.FC = () => {
     window.addEventListener('resize', syncFrame);
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'F11') {
+      // F11 on Windows; Control-Command-F is the Mac full-screen shortcut.
+      const macFullscreen = e.metaKey && e.ctrlKey && e.key.toLowerCase() === 'f';
+      if (e.key === 'F11' || macFullscreen) {
         e.preventDefault();
         void (async () => {
           try {
