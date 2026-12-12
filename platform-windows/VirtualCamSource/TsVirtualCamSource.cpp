@@ -194,7 +194,8 @@ HRESULT WriteFrame(IMFMediaBuffer* buffer, const std::vector<uint8_t>& nv12, UIN
         }
     }
     buffer2d->Unlock2D();
-    return S_OK;
+    // A new 2D buffer reports no data until its length is set, and readers skip empty samples.
+    return buffer->SetCurrentLength(length);
 }
 
 HRESULT CreateVideoType(const GUID& subtype, UINT32 width, UINT32 height, IMFMediaType** out) {
@@ -901,6 +902,11 @@ HRESULT NextEvent(IMFMediaEventGenerator* generator, MediaEventType wanted, IMFM
     return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
 }
 
+// Distinct failure codes, so a failed self-test says which check failed.
+HRESULT SelfTestStep(int step) {
+    return MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0x7300 + step);
+}
+
 HRESULT RunSelfTest() {
     ComPtr<IMFActivate> activate;
     HRESULT hr = g_factory.CreateInstance(nullptr, IID_PPV_ARGS(&activate));
@@ -913,7 +919,7 @@ HRESULT RunSelfTest() {
     GUID category = GUID_NULL;
     hr = source->GetStreamAttributes(0, &streamAttributes);
     if (SUCCEEDED(hr)) hr = streamAttributes->GetGUID(MF_DEVICESTREAM_STREAM_CATEGORY, &category);
-    if (SUCCEEDED(hr) && category != PINNAME_VIDEO_CAPTURE) hr = E_UNEXPECTED;
+    if (SUCCEEDED(hr) && category != PINNAME_VIDEO_CAPTURE) hr = SelfTestStep(1);
 
     ComPtr<IMFPresentationDescriptor> pd;
     if (SUCCEEDED(hr)) hr = source->CreatePresentationDescriptor(&pd);
@@ -927,7 +933,7 @@ HRESULT RunSelfTest() {
     ComPtr<IMFMediaStream> stream;
     if (SUCCEEDED(hr)) hr = NextEvent(source.Get(), MENewStream, &newStream);
     if (SUCCEEDED(hr)) hr = newStream->GetValue(&value);
-    if (SUCCEEDED(hr)) hr = value.vt == VT_UNKNOWN && value.punkVal ? value.punkVal->QueryInterface(IID_PPV_ARGS(&stream)) : E_UNEXPECTED;
+    if (SUCCEEDED(hr)) hr = value.vt == VT_UNKNOWN && value.punkVal ? value.punkVal->QueryInterface(IID_PPV_ARGS(&stream)) : SelfTestStep(2);
     PropVariantClear(&value);
 
     ComPtr<IMFMediaEvent> started, sampleEvent;
@@ -938,11 +944,11 @@ HRESULT RunSelfTest() {
     ComPtr<IMFSample> sample;
     PropVariantInit(&value);
     if (SUCCEEDED(hr)) hr = sampleEvent->GetValue(&value);
-    if (SUCCEEDED(hr)) hr = value.vt == VT_UNKNOWN && value.punkVal ? value.punkVal->QueryInterface(IID_PPV_ARGS(&sample)) : E_UNEXPECTED;
+    if (SUCCEEDED(hr)) hr = value.vt == VT_UNKNOWN && value.punkVal ? value.punkVal->QueryInterface(IID_PPV_ARGS(&sample)) : SelfTestStep(3);
     PropVariantClear(&value);
     DWORD length = 0;
     if (SUCCEEDED(hr)) hr = sample->GetTotalLength(&length);
-    if (SUCCEEDED(hr) && length < tsvcam::Nv12Size(1920, 1080)) hr = E_UNEXPECTED;
+    if (SUCCEEDED(hr) && length < tsvcam::Nv12Size(1920, 1080)) hr = SelfTestStep(4);
 
     if (source) {
         source->Stop();
