@@ -29,3 +29,49 @@ test_frames/
 # OS & logs
 .DS_Store
 *.log
+
+# --- OS & Editor ---
+._*
+Thumbs.db
+Desktop.ini
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+
+# --- Local Agent Artifacts, Temp Work & Non-CI Scratch ---
+TODO.md
+NOTES.md
+SCRATCH.md
+START_HERE.md
+CLAUDE.md
+.kiro/
+.gemini/
+.claude/
+.cursor/
+.codex/
+.scratch/
+temp/
+local-tests/
+non-ci/
+Evidence/
+TestWork/
+prototypes/
+*.local.sh
+*.local.ps1
+*.local.py
+*.local.mjs
+*.part
+
+# --- Secrets & Signing Keys ---
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.mobileprovision
+*client_secret*.json
+*oauth_token*.json
+rclone.conf
