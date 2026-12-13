@@ -48,8 +48,8 @@ struct ITsKsControl : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE KsEvent(void* event, ULONG eventLength, void* data, ULONG dataLength, ULONG* bytesReturned) = 0;
 };
 
-constexpr UINT32 kFps = 30;
-constexpr LONGLONG kFrameDuration = 10000000LL / kFps;
+// Offered frame rates; apps pick one with the size. 30 comes first as the default.
+constexpr UINT32 kRates[] = {30, 60};
 
 struct FrameSize {
     UINT32 width;
@@ -69,12 +69,14 @@ public:
         if (event_) CloseHandle(event_);
     }
 
-    // Fills dst (NV12, width x height) and returns true when the app sent a frame.
-    bool Fetch(UINT32 width, UINT32 height, std::vector<uint8_t>& dst) {
+    // Fills dst (NV12, width x height) with the first frame newer than lastSequence (the app
+    // waits up to tsvcam::kMaxWaitMs for one, then sends its newest) and returns true when the
+    // app sent a frame. *sequence gets the frame's number.
+    bool Fetch(UINT32 width, UINT32 height, UINT32 fps, uint64_t lastSequence, std::vector<uint8_t>& dst, uint64_t* sequence) {
         if (!event_) return false;
         if (pipe_ == INVALID_HANDLE_VALUE && !Connect()) return false;
 
-        tsvcam::FrameRequest req{tsvcam::kMagic, tsvcam::kProtocolVersion, width, height};
+        tsvcam::FrameRequest req{tsvcam::kMagic, tsvcam::kProtocolVersion, width, height, fps, tsvcam::kMaxWaitMs, lastSequence};
         tsvcam::FrameReply reply{};
         if (!Io(true, &req, sizeof(req)) || !Io(false, &reply, sizeof(reply))) {
             Fail();
@@ -93,6 +95,7 @@ public:
             Fail();
             return false;
         }
+        *sequence = reply.sequence;
         return true;
     }
 
@@ -198,7 +201,7 @@ HRESULT WriteFrame(IMFMediaBuffer* buffer, const std::vector<uint8_t>& nv12, UIN
     return buffer->SetCurrentLength(length);
 }
 
-HRESULT CreateVideoType(const GUID& subtype, UINT32 width, UINT32 height, IMFMediaType** out) {
+HRESULT CreateVideoType(const GUID& subtype, UINT32 width, UINT32 height, UINT32 fps, IMFMediaType** out) {
     ComPtr<IMFMediaType> type;
     HRESULT hr = MFCreateMediaType(&type);
     if (FAILED(hr)) return hr;
@@ -207,14 +210,14 @@ HRESULT CreateVideoType(const GUID& subtype, UINT32 width, UINT32 height, IMFMed
     type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
     type->SetGUID(MF_MT_SUBTYPE, subtype);
     MFSetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, width, height);
-    MFSetAttributeRatio(type.Get(), MF_MT_FRAME_RATE, kFps, 1);
+    MFSetAttributeRatio(type.Get(), MF_MT_FRAME_RATE, fps, 1);
     MFSetAttributeRatio(type.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
     type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
     type->SetUINT32(MF_MT_ALL_SAMPLES_INDEPENDENT, TRUE);
     type->SetUINT32(MF_MT_FIXED_SIZE_SAMPLES, TRUE);
     type->SetUINT32(MF_MT_SAMPLE_SIZE, sampleSize);
     type->SetUINT32(MF_MT_DEFAULT_STRIDE, yuy2 ? width * 2 : width);
-    type->SetUINT32(MF_MT_AVG_BITRATE, sampleSize * 8 * kFps);
+    type->SetUINT32(MF_MT_AVG_BITRATE, sampleSize * 8 * fps);
     *out = type.Detach();
     return S_OK;
 }
@@ -236,7 +239,7 @@ HRESULT CreateLegacySensorProfiles(IUnknown** out) {
     ComPtr<IMFSensorProfile> profile;
     hr = createProfile(KSCAMERAPROFILE_Legacy, 0, nullptr, &profile);
     if (FAILED(hr)) return hr;
-    hr = profile->AddProfileFilter(0, L"((RES==;FRT<=30,1;SUT==))");
+    hr = profile->AddProfileFilter(0, L"((RES==;FRT<=60,1;SUT==))");
     if (FAILED(hr)) return hr;
     hr = collection->AddProfile(profile.Get());
     if (FAILED(hr)) return hr;
@@ -384,6 +387,9 @@ public:
         width_ = width;
         height_ = height;
         yuy2_ = subtype == MFVideoFormat_YUY2;
+        UINT32 rateNum = 0, rateDen = 0;
+        MFGetAttributeRatio(type.Get(), MF_MT_FRAME_RATE, &rateNum, &rateDen);
+        fps_ = (rateNum > 0 && rateDen > 0) ? std::clamp<UINT32>(rateNum / rateDen, 1, 60) : 30;
         state_ = MF_STREAM_STATE_RUNNING;
         if (!worker_.joinable()) {
             stopWorker_ = false;
@@ -436,16 +442,19 @@ public:
 private:
     ~TsStream() { --g_objects; }
 
-    // Answers sample requests at no more than 30 frames a second. Only this thread talks to
-    // the app, and it closes the pipe when the stream stops, so the app sees the camera as
-    // unused again.
+    // Answers each sample request with the next new frame from the app, so every camera frame
+    // goes out once, evenly spaced, at no more than the rate the reading app chose. Only this
+    // thread talks to the app, and it closes the pipe when the stream stops, so the app sees
+    // the camera as unused again.
     void Run() {
+        using clock = std::chrono::steady_clock;
         PipeClient pipe;
         std::vector<uint8_t> frame;
-        auto nextDue = std::chrono::steady_clock::now();
+        uint64_t lastSequence = 0;
+        clock::time_point nextDue = clock::now();
         for (;;) {
             ComPtr<IUnknown> token;
-            UINT32 width, height;
+            UINT32 width, height, fps;
             bool yuy2;
             {
                 std::unique_lock<std::mutex> guard(lock_);
@@ -458,11 +467,21 @@ private:
                 pending_.pop_front();
                 width = width_;
                 height = height_;
+                fps = fps_;
                 yuy2 = yuy2_;
             }
-            nextDue = std::max(nextDue + std::chrono::microseconds(1000000 / kFps), std::chrono::steady_clock::now());
+            const auto interval = std::chrono::microseconds(1000000 / fps);
 
-            if (!pipe.Fetch(width, height, frame)) FillPlaceholder(frame, width, height);
+            uint64_t sequence = lastSequence;
+            if (!pipe.Fetch(width, height, fps, lastSequence, frame, &sequence)) FillPlaceholder(frame, width, height);
+            const bool fresh = sequence != lastSequence;
+            lastSequence = sequence;
+            // The app sets the pace: it hands over frames at the chosen rate, and the next
+            // request waits for the next one. The floor, a little under one interval, only
+            // keeps a faster sender from going over the rate. With no new frame (camera
+            // asleep or unplugged) the last picture repeats at the chosen rate.
+            nextDue = clock::now() + (fresh ? interval * 3 / 4 : interval);
+            const LONGLONG frameDuration = 10000000LL / fps;
 
             ComPtr<IMFMediaBuffer> buffer;
             ComPtr<IMFSample> sample;
@@ -472,7 +491,7 @@ private:
             if (SUCCEEDED(hr)) hr = sample->AddBuffer(buffer.Get());
             if (SUCCEEDED(hr)) {
                 sample->SetSampleTime(MFGetSystemTime());
-                sample->SetSampleDuration(kFrameDuration);
+                sample->SetSampleDuration(frameDuration);
                 if (token) sample->SetUnknown(MFSampleExtension_Token, token.Get());
             }
 
@@ -500,6 +519,7 @@ private:
     MF_STREAM_STATE state_ = MF_STREAM_STATE_STOPPED;
     UINT32 width_ = 1920;
     UINT32 height_ = 1080;
+    UINT32 fps_ = 30;
     bool yuy2_ = false;
 };
 
@@ -523,10 +543,12 @@ public:
         std::vector<ComPtr<IMFMediaType>> types;
         for (const GUID& subtype : {MFVideoFormat_NV12, MFVideoFormat_YUY2}) {
             for (const FrameSize& size : kSizes) {
-                ComPtr<IMFMediaType> type;
-                hr = CreateVideoType(subtype, size.width, size.height, &type);
-                if (FAILED(hr)) return hr;
-                types.push_back(type);
+                for (const UINT32 fps : kRates) {
+                    ComPtr<IMFMediaType> type;
+                    hr = CreateVideoType(subtype, size.width, size.height, fps, &type);
+                    if (FAILED(hr)) return hr;
+                    types.push_back(type);
+                }
             }
         }
         std::vector<IMFMediaType*> raw;

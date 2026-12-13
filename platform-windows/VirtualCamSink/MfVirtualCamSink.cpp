@@ -18,6 +18,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <future>
@@ -241,14 +243,29 @@ public:
         std::memcpy(frame->nv12.data() + ySize, uv, uvSize);
         frame->width = width;
         frame->height = height;
-        std::lock_guard<std::mutex> guard(shared_->frameLock);
-        frame->sequence = ++shared_->sequence;
-        shared_->frame = std::move(frame);
+        {
+            std::lock_guard<std::mutex> guard(shared_->frameLock);
+            frame->sequence = ++shared_->sequence;
+            shared_->frame = std::move(frame);
+        }
+        shared_->frameReady.notify_all();
     }
 
     void ClearFrame() {
         std::lock_guard<std::mutex> guard(shared_->frameLock);
         shared_->frame.reset();
+    }
+
+    // Highest frame rate a reading app chose (0 when none is reading), so the app hands over
+    // frames only as often as they're shown.
+    uint32_t WantedFps() const {
+        const ULONGLONG now = GetTickCount64();
+        uint32_t fps = 0;
+        for (DWORD i = 0; i < kMaxPipeInstances; ++i) {
+            const ULONGLONG last = shared_->lastRequest[i].load();
+            if (last != 0 && now - last <= kConsumerWindowMs) fps = std::max(fps, shared_->requestedFps[i].load());
+        }
+        return fps;
     }
 
     // Media sources that asked for a frame in the last two seconds.
@@ -267,13 +284,16 @@ private:
         HANDLE stop = nullptr;
         std::wstring sddl;
         std::mutex frameLock;
+        std::condition_variable frameReady;
         std::shared_ptr<const Frame> frame;
         uint64_t sequence = 0;
         std::atomic<ULONGLONG> lastRequest[kMaxPipeInstances];
+        std::atomic<uint32_t> requestedFps[kMaxPipeInstances];
         std::atomic<bool> slotUsed[kMaxPipeInstances];
         Shared() {
             for (DWORD i = 0; i < kMaxPipeInstances; ++i) {
                 lastRequest[i].store(0);
+                requestedFps[i].store(0);
                 slotUsed[i].store(false);
             }
         }
@@ -395,34 +415,63 @@ private:
         std::vector<uint8_t> scaled;
         while (event) {
             tsvcam::FrameRequest req{};
-            // The source asks up to 30 times a second; a long silence means it went away.
-            if (!Io(pipe, event, shared->stop, false, &req, sizeof(req), 15000)) break;
-            if (req.magic != tsvcam::kMagic || req.version != tsvcam::kProtocolVersion || req.width < 2 ||
+            // The source asks for every frame it shows; a long silence means it went away.
+            // The first four fields are the same in every protocol version. A source from
+            // version 1 (installed before 60 fps came in, and possibly still loaded by Windows'
+            // camera service) sends only those and gets the newest frame straight away.
+            constexpr DWORD kHeaderSize = offsetof(tsvcam::FrameRequest, fps);
+            if (!Io(pipe, event, shared->stop, false, &req, kHeaderSize, 15000)) break;
+            const uint32_t version = req.version;
+            if (version == tsvcam::kProtocolVersion) {
+                if (!Io(pipe, event, shared->stop, false, reinterpret_cast<uint8_t*>(&req) + kHeaderSize,
+                        sizeof(req) - kHeaderSize, 2000)) {
+                    break;
+                }
+            } else if (version == 1) {
+                req.fps = 30;
+                req.waitMs = 0;
+                req.lastSequence = 0;
+            }
+            if (req.magic != tsvcam::kMagic || (version != tsvcam::kProtocolVersion && version != 1) || req.width < 2 ||
                 req.height < 2 || req.width > tsvcam::kMaxWidth || req.height > tsvcam::kMaxHeight ||
                 (req.width & 1) || (req.height & 1)) {
                 break;
             }
             shared->lastRequest[slot] = GetTickCount64();
+            shared->requestedFps[slot] = std::min<uint32_t>(req.fps, 60);
 
+            // Wait for the next frame after the one the source already has, so each frame goes
+            // out once and as soon as it's ready; after the wait, send the newest there is.
             std::shared_ptr<const Frame> frame;
             {
-                std::lock_guard<std::mutex> guard(shared->frameLock);
+                std::unique_lock<std::mutex> guard(shared->frameLock);
+                const auto wait = std::chrono::milliseconds(std::min(req.waitMs, tsvcam::kMaxWaitMs));
+                shared->frameReady.wait_for(guard, wait, [&] {
+                    return shared->frame && shared->frame->sequence != req.lastSequence;
+                });
                 frame = shared->frame;
             }
-            tsvcam::FrameReply reply{tsvcam::kMagic, tsvcam::kProtocolVersion, req.width, req.height, 0, 0, 0};
+            tsvcam::FrameReply reply{tsvcam::kMagic, version, req.width, req.height, 0, 0, 0};
+            const std::vector<uint8_t>* payload = nullptr;
             if (frame) {
-                ScaleNv12Fit(frame->nv12, frame->width, frame->height, req.width, req.height, scaled);
+                if (frame->width == req.width && frame->height == req.height) {
+                    payload = &frame->nv12;  // Same size: send it as is, no copy.
+                } else {
+                    ScaleNv12Fit(frame->nv12, frame->width, frame->height, req.width, req.height, scaled);
+                    payload = &scaled;
+                }
                 reply.sequence = frame->sequence;
                 reply.hasFrame = 1;
-                reply.payloadLen = static_cast<uint32_t>(scaled.size());
+                reply.payloadLen = static_cast<uint32_t>(payload->size());
             }
             if (!Io(pipe, event, shared->stop, true, &reply, sizeof(reply), 2000)) break;
-            if (reply.hasFrame && !Io(pipe, event, shared->stop, true, scaled.data(), reply.payloadLen, 2000)) break;
+            if (payload && !Io(pipe, event, shared->stop, true, const_cast<uint8_t*>(payload->data()), reply.payloadLen, 2000)) break;
         }
         if (event) CloseHandle(event);
         DisconnectNamedPipe(pipe);
         CloseHandle(pipe);
         shared->lastRequest[slot] = 0;
+        shared->requestedFps[slot] = 0;
         shared->slotUsed[slot] = false;
     }
 
@@ -556,6 +605,11 @@ bool ts_win_vcam_running(void* ptr) {
 uint32_t ts_win_vcam_consumers(void* ptr) {
     if (!ptr) return 0;
     return static_cast<truongstream::MfVirtualCamSink*>(ptr)->Server().Consumers();
+}
+
+uint32_t ts_win_vcam_wanted_fps(void* ptr) {
+    if (!ptr) return 0;
+    return static_cast<truongstream::MfVirtualCamSink*>(ptr)->Server().WantedFps();
 }
 
 void ts_win_vcam_push_nv12(void* ptr, const uint8_t* y, size_t yLen, const uint8_t* uv, size_t uvLen, uint32_t width, uint32_t height) {
