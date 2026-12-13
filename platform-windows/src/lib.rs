@@ -124,6 +124,8 @@ mod ffi {
         pub fn ts_win_vcam_installed() -> bool;
         pub fn ts_win_vcam_install(dll: *const u8, len: usize) -> i32;
         pub fn ts_win_vcam_run_elevated(exe: *const u16, args: *const u16) -> i32;
+        pub fn ts_win_vcam_present() -> bool;
+        pub fn ts_win_vcam_uninstall() -> i32;
 
         pub fn ts_win_wpd_probe() -> u32;
         pub fn ts_win_wpd_open(
@@ -846,6 +848,56 @@ pub fn install_virtual_camera() -> i32 {
     #[cfg(not(target_os = "windows"))]
     {
         1
+    }
+}
+
+/// Command-line switch for the admin step that removes the virtual camera when the app is
+/// uninstalled.
+pub const UNINSTALL_VIRTUAL_CAMERA_ARG: &str = "--uninstall-virtual-camera";
+
+/// The admin step, run as `TruongStream.exe --uninstall-virtual-camera` behind the Windows
+/// prompt: removes the camera's registration and its DLLs from Program Files. Returns the
+/// process exit code.
+pub fn uninstall_virtual_camera() -> i32 {
+    #[cfg(target_os = "windows")]
+    {
+        let hr = unsafe { ffi::ts_win_vcam_uninstall() };
+        if hr < 0 {
+            warn!(
+                hresult = format_args!("{:#010x}", hr as u32),
+                "virtual camera removal failed"
+            );
+            return 1;
+        }
+        0
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        1
+    }
+}
+
+/// For an uninstall: when the virtual camera was ever added to this PC, asks Windows for admin
+/// rights once and removes it. Does nothing when it was never added.
+pub fn remove_virtual_camera() {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        if !unsafe { ffi::ts_win_vcam_present() } {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let exe_w: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+        let args_w: Vec<u16> = UNINSTALL_VIRTUAL_CAMERA_ARG
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let code = unsafe { ffi::ts_win_vcam_run_elevated(exe_w.as_ptr(), args_w.as_ptr()) };
+        if code != 0 {
+            warn!(code, "virtual camera was not removed");
+        }
     }
 }
 

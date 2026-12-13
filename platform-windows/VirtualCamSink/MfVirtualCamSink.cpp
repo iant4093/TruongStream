@@ -691,5 +691,53 @@ int32_t ts_win_vcam_run_elevated(const wchar_t* exe, const wchar_t* args) {
     return static_cast<int32_t>(code);
 }
 
+// True when the camera's COM registration or its Program Files folder is on this PC, from any
+// version. Needs no admin.
+bool ts_win_vcam_present() {
+    if (!truongstream::RegisteredPath().empty()) return true;
+    const std::wstring dir = truongstream::InstallDirectory();
+    if (dir.empty()) return false;
+    const DWORD attrs = GetFileAttributesW(dir.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+// Needs admin: removes the camera's COM registration and its DLLs, for an uninstall. A DLL the
+// camera service still has loaded is deleted when Windows restarts.
+int32_t ts_win_vcam_uninstall() {
+    HKEY clsid = nullptr;
+    LONG status = RegOpenKeyExW(HKEY_LOCAL_MACHINE, truongstream::kClsidKey, 0,
+                                KEY_ALL_ACCESS | KEY_WOW64_64KEY, &clsid);
+    if (status == ERROR_SUCCESS) {
+        status = RegDeleteTreeW(clsid, nullptr);
+        RegCloseKey(clsid);
+        if (status == ERROR_SUCCESS) {
+            status = RegDeleteKeyExW(HKEY_LOCAL_MACHINE, truongstream::kClsidKey, KEY_WOW64_64KEY, 0);
+        }
+    }
+    if (status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND) return HRESULT_FROM_WIN32(status);
+
+    const std::wstring dir = truongstream::InstallDirectory();
+    if (dir.empty()) return S_OK;
+    WIN32_FIND_DATAW data{};
+    HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &data);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            const std::wstring path = dir + L"\\" + data.cFileName;
+            if (!DeleteFileW(path.c_str())) MoveFileExW(path.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+        } while (FindNextFileW(find, &data));
+        FindClose(find);
+    }
+    // Program Files\TruongStream holds only this folder (the app installs per user).
+    const std::wstring parent = dir.substr(0, dir.find_last_of(L'\\'));
+    if (!RemoveDirectoryW(dir.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) {
+        MoveFileExW(dir.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+        MoveFileExW(parent.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+    } else {
+        RemoveDirectoryW(parent.c_str());
+    }
+    return S_OK;
+}
+
 }  // extern "C"
 #endif
