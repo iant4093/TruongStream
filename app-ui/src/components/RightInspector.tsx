@@ -9,6 +9,12 @@ import {
   onUpdateChange,
   type AvailableUpdate,
 } from '../services/updates';
+import {
+  AUTO_UPDATE_LABEL,
+  autoUpdateDescription,
+  describeAutoUpdate,
+  useAutoUpdate,
+} from '../services/autoUpdate';
 import { BUILTIN_LUTS, InspectorTab, useStreamStore } from '../state/useStreamStore';
 import type { CameraPropertyId } from '../types/ipc';
 import { Dropdown } from './Dropdown';
@@ -60,6 +66,10 @@ export const RightInspector: React.FC = () => {
   const [version, setVersion] = useState<string | null>(null);
   const [update, setUpdate] = useState<AvailableUpdate | null>(availableUpdate());
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const autoUpdate = useAutoUpdate((err, context) =>
+    setUpdateMsg(`${context}: ${err instanceof Error ? err.message : String(err)}`),
+  );
+  const autoUpdateLine = describeAutoUpdate(autoUpdate.status);
   const [checking, setChecking] = useState(false);
   const [progress, setProgress] = useState<{ downloaded: number; total: number | null } | null>(null);
 
@@ -562,6 +572,17 @@ export const RightInspector: React.FC = () => {
                     {version ? `TruongStream v${version}` : 'TruongStream v1.0.0'}
                   </span>
                 </div>
+                <ToggleRow
+                  label={AUTO_UPDATE_LABEL}
+                  description={autoUpdateDescription('TruongStream')}
+                  checked={Boolean(autoUpdate.status?.enabled)}
+                  onChange={(enabled) => void autoUpdate.setEnabled(enabled)}
+                />
+                {autoUpdateLine && (
+                  <div className="toggle-description" role="status" style={{ marginBottom: 8 }}>
+                    {autoUpdateLine}
+                  </div>
+                )}
                 <div className="update-actions">
                   <button
                     type="button"

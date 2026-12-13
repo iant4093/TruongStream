@@ -26,7 +26,8 @@
         "shadow": true,
         "center": true,
         "theme": "Dark",
-        "backgroundThrottling": "disabled"
+        "backgroundThrottling": "disabled",
+        "visible": false
       }
     ],
     "security": {

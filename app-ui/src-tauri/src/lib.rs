@@ -16,6 +16,7 @@ use truongstream_core::lut::{
 };
 use truongstream_core::ring_buffer::MailboxRingBuffer;
 
+mod auto_update;
 mod mjpeg_output;
 mod post_update;
 mod tray;
@@ -954,10 +955,14 @@ async fn check_update_feed(app: tauri::AppHandle) -> Result<Option<FeedUpdate>, 
 /// Downloads and verifies the update, then closes the camera session, installs and restarts.
 /// Progress goes out as `desktop-update-progress` events, at most every 256 KiB.
 #[tauri::command]
-async fn install_native_update(
-    app: tauri::AppHandle,
-    state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
+async fn install_native_update(app: tauri::AppHandle) -> Result<(), String> {
+    install_update(app, false).await
+}
+
+/// The install behind the Settings button (`auto` false) and automatic updates (`auto` true).
+/// An automatic update checks that it can finish on its own before downloading, checks again
+/// that nothing started using the camera meanwhile, and reopens the app as it was.
+async fn install_update(app: tauri::AppHandle, auto: bool) -> Result<(), String> {
     if UPDATE_INSTALLING
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -971,6 +976,9 @@ async fn install_native_update(
         }
     }
     let _unlock = Unlock;
+    if auto {
+        auto_update::can_install_unattended(&app)?;
+    }
 
     let exit_app = app.clone();
     let updater = app
@@ -1013,18 +1021,46 @@ async fn install_native_update(
         .await
         .map_err(|e| e.to_string())?;
 
+    let hidden = if auto {
+        // Another app may have started using the camera during the download.
+        let blocker = match app.try_state::<Arc<auto_update::AutoUpdater>>() {
+            Some(au) => au.blocker(&app).await,
+            None => None,
+        };
+        if let Some(reason) = blocker {
+            return Err(format!("{}{reason}", auto_update::BUSY_ERROR_PREFIX));
+        }
+        Some(auto_update::AutoUpdater::relaunch_hidden(&app))
+    } else {
+        None
+    };
+
     // Stop live view and close the PTP USB session before the app binary is replaced.
-    let camera = Arc::clone(&state);
+    let camera = Arc::clone(app.state::<Arc<AppState>>().inner());
     tokio::task::spawn_blocking(move || camera.shutdown_camera())
         .await
         .map_err(|e| e.to_string())?;
-    // The copy that starts after the install comes to the front.
-    post_update::mark(&app);
+    // The copy that starts after the install comes to the front, or opens as it was after an
+    // automatic update.
+    post_update::mark(&app, hidden);
     if let Err(e) = update.install(bytes) {
         post_update::clear(&app);
         return Err(e.to_string());
     }
-    relaunch_after_update(&app);
+    relaunch_after_update(&app, hidden.is_some());
+}
+
+/// What an automatic update must not cut short: another app using the virtual camera or the
+/// feed (a video call or a recording), or the camera's live view open in the window.
+async fn stream_busy_reason(app: tauri::AppHandle) -> Option<String> {
+    let state = Arc::clone(app.try_state::<Arc<AppState>>()?.inner());
+    if state.consumer_count() > 0 {
+        return Some("Another app is using the camera".into());
+    }
+    let live = !window_hidden(&app)
+        && !state.sensor_sleeping.load(Ordering::Relaxed)
+        && state.worker_streaming();
+    live.then(|| "The camera's live view is open".into())
 }
 
 fn window_hidden(handle: &tauri::AppHandle) -> bool {
@@ -1204,7 +1240,10 @@ fn is_local_host_header(req: &str) -> bool {
 }
 
 /// Restarts TruongStream after installing an update without spawning a duplicate macOS Dock icon.
-fn relaunch_after_update(app: &tauri::AppHandle) -> ! {
+/// `background` (an automatic update) starts the new copy without bringing it to the front.
+fn relaunch_after_update(app: &tauri::AppHandle, background: bool) -> ! {
+    #[cfg(not(target_os = "macos"))]
+    let _ = background;
     #[cfg(target_os = "macos")]
     {
         if let Ok(exe) = tauri::process::current_binary(&app.env()) {
@@ -1218,13 +1257,14 @@ fn relaunch_after_update(app: &tauri::AppHandle) -> ! {
                                 sleep 0.05; i=$((i + 1)); \
                               done; \
                               /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f \"$app\" >/dev/null 2>&1 || true; \
-                              /usr/bin/open \"$app\"";
+                              if [ \"$3\" = 1 ]; then /usr/bin/open -g \"$app\"; else /usr/bin/open \"$app\"; fi";
                 let spawned = Command::new("/bin/sh")
                     .arg("-c")
                     .arg(script)
                     .arg("--")
                     .arg(&pid)
                     .arg(&bundle_root)
+                    .arg(if background { "1" } else { "0" })
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -1291,15 +1331,9 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
-            // After an in-app update, bring the window to the front: macOS may start the new
-            // copy behind other apps.
-            if post_update::take(app.handle()) {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
-                }
-            }
+            // The window starts hidden (tauri.conf.json) and is shown below, so an automatic
+            // update that ran while TruongStream sat in the tray can leave it there.
+            let relaunch = post_update::take(app.handle());
             // Built here, after the single-instance check, so a second launch never opens the
             // GPU pipeline or the virtual camera sink.
             // USB cameras open through Windows' own driver when WinUSB isn't installed.
@@ -1313,6 +1347,38 @@ pub fn run() {
                     false
                 }
             };
+            if let Some(window) = app.get_webview_window("main") {
+                match relaunch {
+                    // Stay in the tray, as before the automatic update.
+                    Some(post_update::Relaunch::Hidden) if has_tray => {}
+                    // After an automatic update, show the window without taking focus.
+                    Some(post_update::Relaunch::Background) => {
+                        let _ = window.show();
+                    }
+                    // After an update the user started, bring the window to the front: macOS
+                    // may start the new copy behind other apps.
+                    Some(_) => {
+                        let _ = window.show();
+                        let _ = window.unminimize();
+                        let _ = window.set_focus();
+                    }
+                    None => {
+                        let _ = window.show();
+                    }
+                }
+            }
+            let auto_updater = auto_update::AutoUpdater::load(
+                &app.path()
+                    .app_local_data_dir()
+                    .unwrap_or_else(|_| std::env::temp_dir().join("TruongStream")),
+            );
+            app.manage(Arc::clone(&auto_updater));
+            auto_update::start(
+                app.handle(),
+                auto_updater,
+                auto_update::busy_check(stream_busy_reason),
+                auto_update::installer(|app| install_update(app, true)),
+            );
             // Closing the window hides it; the camera, the feed and the virtual camera keep
             // running until Quit in the tray (Windows) or menu bar (macOS). Without a tray icon
             // there'd be no way back, so closing quits as before.
@@ -1378,6 +1444,9 @@ pub fn run() {
             update_feed_status,
             check_update_feed,
             install_native_update,
+            auto_update::get_auto_update,
+            auto_update::set_auto_update,
+            auto_update::set_auto_update_busy,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build TruongStream Tauri app");
