@@ -109,6 +109,7 @@ mod ffi {
         pub fn ts_win_vcam_destroy(ptr: *mut std::ffi::c_void);
         pub fn ts_win_vcam_running(ptr: *mut std::ffi::c_void) -> bool;
         pub fn ts_win_vcam_consumers(ptr: *mut std::ffi::c_void) -> u32;
+        pub fn ts_win_vcam_wanted_fps(ptr: *mut std::ffi::c_void) -> u32;
         pub fn ts_win_vcam_push_nv12(
             ptr: *mut std::ffi::c_void,
             y: *const u8,
@@ -868,10 +869,6 @@ impl Drop for NativeVcamHandle {
     }
 }
 
-/// Fewest milliseconds between frames handed to the virtual camera (it runs at 30 fps).
-#[cfg(target_os = "windows")]
-const VCAM_FRAME_INTERVAL_MS: u64 = 30;
-
 /// TruongStream Virtual Camera on Windows 11, made with Windows' own `MFCreateVirtualCamera`
 /// (no driver). It exists while the app runs, so Zoom, Teams or the Camera app can pick it
 /// even before a camera is connected; they see a dark frame until one is.
@@ -881,6 +878,8 @@ pub struct WindowsVirtualCamSink {
     consumers: Arc<AtomicU32>,
     /// Apps reading the Windows virtual camera, polled from the native side.
     vcam_consumers: Arc<AtomicU32>,
+    /// Highest frame rate those apps chose (30 or 60), polled with them.
+    vcam_fps: Arc<AtomicU32>,
     last_surface_id: Arc<AtomicU32>,
     resolution: Arc<RwLock<(u32, u32, u32)>>,
     last_error: Arc<RwLock<Option<String>>>,
@@ -901,6 +900,7 @@ impl WindowsVirtualCamSink {
         Self {
             consumers: Arc::new(AtomicU32::new(0)),
             vcam_consumers: Arc::new(AtomicU32::new(0)),
+            vcam_fps: Arc::new(AtomicU32::new(0)),
             last_surface_id: Arc::new(AtomicU32::new(0)),
             resolution: Arc::new(RwLock::new((1920, 1080, 60))),
             last_error: Arc::new(RwLock::new(None)),
@@ -998,6 +998,7 @@ impl WindowsVirtualCamSink {
             unsafe { ffi::ts_win_vcam_stop(self.native.ptr) };
         }
         self.vcam_consumers.store(0, Ordering::Relaxed);
+        self.vcam_fps.store(0, Ordering::Relaxed);
     }
 
     pub fn set_consumer_count(&self, count: u32) {
@@ -1015,19 +1016,29 @@ impl WindowsVirtualCamSink {
         #[cfg(target_os = "windows")]
         if !self.native.ptr.is_null() {
             let count = unsafe { ffi::ts_win_vcam_consumers(self.native.ptr) };
+            let fps = unsafe { ffi::ts_win_vcam_wanted_fps(self.native.ptr) };
             self.vcam_consumers.store(count, Ordering::Relaxed);
+            self.vcam_fps.store(fps, Ordering::Relaxed);
         }
     }
 
-    /// True when an app is watching and it's time for the next frame (30 a second at most),
-    /// so the GPU only reads NV12 back when someone will see it.
+    /// True when an app is watching and this frame is due at the rate it chose (30 or 60 a
+    /// second), so the GPU only reads NV12 back for frames that are shown. Pushing at that rate
+    /// rather than on a timer keeps frames evenly spaced: from a 60 fps camera a 30 fps reader
+    /// gets every second frame.
     pub fn wants_frame(&self) -> bool {
         #[cfg(target_os = "windows")]
         {
-            self.vcam_consumers.load(Ordering::Relaxed) > 0
-                && self.last_push.lock().is_none_or(|t| {
-                    t.elapsed() >= std::time::Duration::from_millis(VCAM_FRAME_INTERVAL_MS)
-                })
+            if self.vcam_consumers.load(Ordering::Relaxed) == 0 {
+                return false;
+            }
+            let fps = match self.vcam_fps.load(Ordering::Relaxed) {
+                0 => 30,
+                fps => fps.min(60),
+            };
+            // A little under one interval, so camera timing jitter never skips a frame.
+            let min_gap = std::time::Duration::from_micros(850_000 / u64::from(fps));
+            self.last_push.lock().is_none_or(|t| t.elapsed() >= min_gap)
         }
         #[cfg(not(target_os = "windows"))]
         {
