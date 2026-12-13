@@ -20,6 +20,7 @@ mod auto_update;
 mod mjpeg_output;
 mod post_update;
 mod tray;
+mod tray_popover;
 use mjpeg_output::{FullFrameEncoder, JpegOutput};
 
 #[cfg(target_os = "windows")]
@@ -840,6 +841,51 @@ fn get_telemetry(state: State<'_, Arc<AppState>>) -> PipelineTelemetry {
     }
 }
 
+/// What the menu bar / tray mini view shows.
+#[derive(Serialize)]
+struct TrayStatusInfo {
+    camera: String,
+    viewers: String,
+    connected: bool,
+    streaming: bool,
+    sleeping: bool,
+    fps: f32,
+    lut: String,
+    stream_url: String,
+    stream_error: Option<String>,
+}
+
+#[tauri::command(async)]
+fn get_tray_status(state: State<'_, Arc<AppState>>) -> TrayStatusInfo {
+    let (camera, viewers) = state.tray_status_lines();
+    let session_guard = state.session.lock();
+    let connected = session_guard.is_some();
+    let streaming = session_guard.as_ref().is_some_and(|w| w.is_streaming());
+    let stream_error = session_guard.as_ref().and_then(|w| w.stream_error());
+    drop(session_guard);
+    TrayStatusInfo {
+        camera,
+        viewers,
+        connected,
+        streaming,
+        sleeping: state.sensor_sleeping.load(Ordering::Relaxed),
+        fps: state.fps_meter.lock().ema_fps,
+        lut: state.active_lut_summary.read().title.clone(),
+        stream_url: String::from(MJPEG_STREAM_URL),
+        stream_error,
+    }
+}
+
+#[tauri::command]
+fn show_main_window_cmd(app: tauri::AppHandle) {
+    tray::show_main_window(&app);
+}
+
+#[tauri::command]
+fn quit_app_cmd(app: tauri::AppHandle) {
+    tray::quit(&app);
+}
+
 #[tauri::command]
 async fn set_hdmi_input(
     device_id: Option<String>,
@@ -1439,6 +1485,9 @@ pub fn run() {
             set_split_preview,
             set_system_config,
             get_telemetry,
+            get_tray_status,
+            show_main_window_cmd,
+            quit_app_cmd,
             set_hdmi_input,
             activate_camera_extension,
             update_feed_status,
