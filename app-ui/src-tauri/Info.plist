@@ -4,5 +4,8 @@
 <dict>
 	<key>NSCameraUsageDescription</key>
 	<string>TruongStream captures uncompressed 1080p and 4K video from external HDMI capture cards and UVC camera inputs.</string>
+	<!-- Tells TruongLauncher this build handles --uninstall-cleanup. -->
+	<key>TruongUninstallCleanup</key>
+	<true/>
 </dict>
 </plist>
