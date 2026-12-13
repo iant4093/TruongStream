@@ -1,5 +1,6 @@
 //! Tray icon on Windows and menu bar icon on macOS, so TruongStream keeps the camera,
-//! the feed and the virtual camera running after its window is closed.
+//! the feed and the virtual camera running after its window is closed. A left click opens the
+//! mini view, a right click the menu.
 
 use std::sync::Arc;
 
@@ -96,10 +97,11 @@ pub fn setup_system_tray(app: &AppHandle) -> tauri::Result<()> {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
+                rect,
                 ..
             } = event
             {
-                show_main_window(tray.app_handle());
+                crate::tray_popover::toggle_tray_popover(tray.app_handle(), rect);
             }
         });
 
