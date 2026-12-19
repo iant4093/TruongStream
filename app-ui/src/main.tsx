@@ -4,6 +4,7 @@ import { installBrowserPreviewMocksIfNeeded } from './dev/mockTauri';
 import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import './styles/tokens.css';
+import './blockPrint';
 
 installBrowserPreviewMocksIfNeeded();
 
