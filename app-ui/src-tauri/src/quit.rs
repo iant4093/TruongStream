@@ -10,7 +10,7 @@
 //! A restart, shutdown or log out never goes through here (they arrive as
 //! `RunEvent::ExitRequested`), so the warning can't hold up the computer.
 //!
-//! ```rust
+//! ```rust,ignore
 //! app.manage(Arc::new(
 //!     quit::QuitGuard::new(|app| app.exit(0))   // or the app's own clean quit
 //!         .busy_when(|app| async move { my_busy_reason(&app) })
@@ -33,6 +33,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 /// The app menu item that replaces the standard Quit on Mac.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const QUIT_MENU_ID: &str = "truong-quit";
 /// A busy check that doesn't answer in time counts as "not busy": quitting must always work.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
