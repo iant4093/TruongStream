@@ -1,3 +1,7 @@
+// This crate is built on Windows too (the app depends on it unconditionally), where its
+// macOS-only code is compiled out; that stub build is not worth lint noise.
+#![cfg_attr(not(target_os = "macos"), allow(unused_imports, unused_variables, dead_code))]
+
 #[cfg(target_os = "macos")]
 use std::ffi::{CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
