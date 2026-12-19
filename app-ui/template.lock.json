@@ -1,6 +1,6 @@
 {
   "template": "iant4093/TruongTemplate",
-  "commit": "29d6243abfd468a70672997a2899bb401494803e",
+  "commit": "250527c7735f65509c6861f87825d3aa09357ba1",
   "values": {
     "APP_NAME": "TruongStream",
     "PRODUCT_NAME": "TruongStream",
@@ -67,7 +67,7 @@
     },
     "src/components/ContextMenu.tsx": {
       "from": "desktop-shell/ContextMenu.tsx",
-      "sha256": "e159e7d02243bba08d22f5622d3588ca86e5f22cfc437c4789a24e0f5c28192a"
+      "sha256": "5aae45856b1a41d0e38a800286a4ecc7dfbc1490a3435d0d4d99aa505ddc8808"
     },
     "src/components/Dropdown.tsx": {
       "from": "desktop-shell/Dropdown.tsx",
