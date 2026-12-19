@@ -20,6 +20,7 @@ mod about;
 mod auto_update;
 mod mjpeg_output;
 mod post_update;
+mod stream_settings;
 mod theme;
 mod tray;
 mod tray_popover;
@@ -1477,6 +1478,8 @@ pub fn run() {
             theme::set_theme,
             about::about_info,
             about::open_data_folder,
+            stream_settings::load_stream_settings,
+            stream_settings::save_stream_settings,
             about::open_release_notes,
             about::take_version_change,
             list_cameras,

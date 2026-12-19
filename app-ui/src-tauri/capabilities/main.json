@@ -46,6 +46,8 @@
     "allow-set-theme",
     "allow-about-info",
     "allow-open-data-folder",
+    "allow-load-stream-settings",
+    "allow-save-stream-settings",
     "allow-open-release-notes",
     "allow-take-version-change"
   ]

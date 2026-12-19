@@ -29,6 +29,8 @@ const APP_COMMANDS: &[&str] = &[
     "get_auto_update",
     "set_auto_update",
     "set_auto_update_busy",
+    "load_stream_settings",
+    "save_stream_settings",
 ];
 
 fn attributes() -> tauri_build::Attributes {
