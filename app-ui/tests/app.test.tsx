@@ -428,7 +428,7 @@ describe('TruongStream Studio UI', () => {
         clientY: 200,
       });
     });
-    const menu = screen.getByRole('menu', { name: 'TruongStream context menu' });
+    const menu = screen.getByRole('menu', { name: 'Context menu' });
     expect(menu).toBeTruthy();
 
     await act(async () => {

@@ -113,7 +113,7 @@ interface SavedSettings {
 async function loadCustomCube(): Promise<string | null> {
   const cube = await invoke<string | null>('load_custom_lut').catch(() => null);
   if (cube) return cube;
-  let legacy: string | null = null;
+  let legacy: string | null;
   try {
     legacy = window.localStorage.getItem(LEGACY_CUBE_KEY);
   } catch {

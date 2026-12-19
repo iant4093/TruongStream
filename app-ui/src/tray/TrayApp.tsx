@@ -80,8 +80,8 @@ export const TrayApp: React.FC = () => {
       icon="/app-icon.png"
       status={status}
       error={error ?? info?.stream_error ?? null}
-      onOpen={() => invoke('show_main_window_cmd')}
-      onQuit={() => invoke('quit_app_cmd')}
+      onOpen={() => invoke('show_main_window')}
+      onQuit={() => invoke('request_quit')}
       actions={
         <MiniActions>
           <button

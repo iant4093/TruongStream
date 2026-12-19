@@ -268,15 +268,15 @@ export const LiveViewport: React.FC = () => {
               )}
 
             {connected && (
-              <SegmentedControl<number>
-                value={focusModeToggleValue}
+              <SegmentedControl<'0' | '1'>
+                value={focusModeToggleValue === 1 ? '1' : '0'}
                 options={[
-                  [0, 'One-Shot'],
-                  [1, 'AF-C'],
+                  ['0', 'One-Shot'],
+                  ['1', 'AF-C'],
                 ]}
                 onChange={(rawValue) => {
                   if (focusDesc?.writable !== false) {
-                    void setCameraProperty('focus_mode', rawValue);
+                    void setCameraProperty('focus_mode', Number(rawValue));
                   }
                 }}
               />

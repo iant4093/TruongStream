@@ -944,38 +944,6 @@ input:focus-visible,
   font-size: 12px;
 }
 
-.context-menu-item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 28px;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-primary);
-  text-align: left;
-  cursor: pointer;
-}
-
-.context-menu-item:hover:not(:disabled) {
-  background: var(--n-3d, #3d3d3d);
-}
-
-.context-menu-check {
-  width: 14px;
-  font-size: 11px;
-  color: var(--text-secondary);
-  text-align: center;
-}
-
-.context-menu-divider {
-  height: 1px;
-  margin: 4px 6px;
-  background: var(--n-3a, #3a3a3a);
-}
-
 @media (max-width: 900px) {
   .studio-body {
     grid-template-columns: 1fr;

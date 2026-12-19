@@ -1,20 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Check, Copy, Download, Maximize2, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
-import {
-  appVersion,
-  availableUpdate,
-  checkForUpdate,
-  installUpdate,
-  onUpdateChange,
-  type AvailableUpdate,
-} from '../services/updates';
-import {
-  AUTO_UPDATE_LABEL,
-  autoUpdateDescription,
-  describeAutoUpdate,
-  useAutoUpdate,
-} from '../services/autoUpdate';
+import { Check, Copy, Maximize2, ShieldCheck, Upload } from 'lucide-react';
+import { getVersion } from '@tauri-apps/api/app';
 import { BUILTIN_LUTS, InspectorTab, useStreamStore } from '../state/useStreamStore';
 import type { CameraPropertyId } from '../types/ipc';
 import { Dropdown } from './Dropdown';
@@ -22,6 +9,7 @@ import { isWindowsPlatform } from './WindowControls';
 import { Badge, SectionTitle, SegmentedControl, ToggleRow } from './ui';
 import { ThemePicker } from '../theme/ThemePicker';
 import { AboutCard } from './AboutCard';
+import { UpdateSettingsCard } from './UpdateSettingsCard';
 
 const PROPERTY_ORDER: ReadonlyArray<{ id: CameraPropertyId; label: string }> = [
   { id: 'shutter_speed', label: 'Shutter Speed' },
@@ -66,28 +54,19 @@ export const RightInspector: React.FC = () => {
   const [extMsg, setExtMsg] = useState<string | null>(null);
   const [extBusy, setExtBusy] = useState(false);
   const [version, setVersion] = useState<string | null>(null);
-  const [update, setUpdate] = useState<AvailableUpdate | null>(availableUpdate());
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
-  const autoUpdate = useAutoUpdate((err, context) =>
-    setUpdateMsg(`${context}: ${err instanceof Error ? err.message : String(err)}`),
-  );
-  const autoUpdateLine = describeAutoUpdate(autoUpdate.status);
-  const [checking, setChecking] = useState(false);
-  const [progress, setProgress] = useState<{ downloaded: number; total: number | null } | null>(null);
 
   useEffect(() => {
     let alive = true;
-    appVersion()
+    getVersion()
       .then((v) => {
         if (alive) setVersion(v);
       })
       .catch(() => {
         if (alive) setVersion(null);
       });
-    const off = onUpdateChange(setUpdate);
     return () => {
       alive = false;
-      off();
     };
   }, []);
 
@@ -116,31 +95,6 @@ export const RightInspector: React.FC = () => {
       setExtMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setExtBusy(false);
-    }
-  };
-
-  const runUpdateCheck = async () => {
-    setChecking(true);
-    setUpdateMsg(null);
-    try {
-      const found = await checkForUpdate();
-      setUpdateMsg(
-        found ? `TruongStream ${found.version} is available` : 'You are on the latest version',
-      );
-    } catch (err) {
-      setUpdateMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setChecking(false);
-    }
-  };
-
-  const runUpdateInstall = async () => {
-    setUpdateMsg('Downloading update…');
-    try {
-      await installUpdate((downloaded, total) => setProgress({ downloaded, total }));
-    } catch (err) {
-      setUpdateMsg(err instanceof Error ? err.message : String(err));
-      setProgress(null);
     }
   };
 
@@ -447,13 +401,13 @@ export const RightInspector: React.FC = () => {
                 <div className="property-row">
                   <span>FPS Cap</span>
                 </div>
-                <SegmentedControl<number>
-                  value={systemConfig.fpsCap}
+                <SegmentedControl<'30' | '60'>
+                  value={systemConfig.fpsCap <= 30 ? '30' : '60'}
                   options={[
-                    [30, '30 FPS'],
-                    [60, '60 FPS'],
+                    ['30', '30 FPS'],
+                    ['60', '60 FPS'],
                   ]}
-                  onChange={(fpsCap) => void updateSystemConfig({ fpsCap })}
+                  onChange={(fpsCap) => void updateSystemConfig({ fpsCap: Number(fpsCap) })}
                 />
               </div>
 
@@ -570,62 +524,20 @@ export const RightInspector: React.FC = () => {
 
             <div className="inspector-section">
               <SectionTitle>Updates</SectionTitle>
-              <div className="panel">
-                <div className="diag-row" style={{ marginBottom: 8 }}>
-                  <span>Installed Version</span>
-                  <span className="tabular-mono">
-                    {version ? `TruongStream v${version}` : 'TruongStream v1.0.0'}
-                  </span>
+              <UpdateSettingsCard
+                appName="TruongStream"
+                currentVersion={version ?? '1.0.0'}
+                releasesUrl="https://github.com/iant4093/TruongStream/releases"
+                autoUpdate
+                onError={(err, context) =>
+                  setUpdateMsg(`${context}: ${err instanceof Error ? err.message : String(err)}`)
+                }
+              />
+              {updateMsg && (
+                <div className="toggle-description" role="status" style={{ marginTop: 8 }}>
+                  {updateMsg}
                 </div>
-                <ToggleRow
-                  label={AUTO_UPDATE_LABEL}
-                  description={autoUpdateDescription('TruongStream')}
-                  checked={Boolean(autoUpdate.status?.enabled)}
-                  onChange={(enabled) => void autoUpdate.setEnabled(enabled)}
-                />
-                {autoUpdateLine && (
-                  <div className="toggle-description" role="status" style={{ marginBottom: 8 }}>
-                    {autoUpdateLine}
-                  </div>
-                )}
-                <div className="update-actions">
-                  <button
-                    type="button"
-                    className="button"
-                    disabled={checking}
-                    onClick={() => void runUpdateCheck()}
-                  >
-                    <RefreshCw size={13} />
-                    <span>{checking ? 'Checking…' : 'Check for Updates'}</span>
-                  </button>
-                  {update && (
-                    <button
-                      type="button"
-                      className="button button-primary"
-                      disabled={Boolean(progress)}
-                      onClick={() => void runUpdateInstall()}
-                    >
-                      <Download size={13} />
-                      <span>{`Install ${update.version} & Restart`}</span>
-                    </button>
-                  )}
-                </div>
-                {updateMsg && (
-                  <div className="toggle-description" role="status" style={{ marginTop: 8 }}>
-                    {updateMsg}
-                  </div>
-                )}
-                {update?.notes && (
-                  <pre className="update-notes">{update.notes}</pre>
-                )}
-                {progress && (
-                  <div className="toggle-description" style={{ marginTop: 6 }}>
-                    {progress.total
-                      ? `${Math.round((progress.downloaded / progress.total) * 100)}% downloaded`
-                      : `${Math.round(progress.downloaded / 1024)} KB downloaded`}
-                  </div>
-                )}
-              </div>
+              )}
             </div>
 
             <div className="inspector-section">
