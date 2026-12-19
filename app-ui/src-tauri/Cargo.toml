@@ -13,6 +13,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # The shared modules show their wiring as examples in their docs; they aren't doctests.
 doctest = false
 
+[lints]
+workspace = true
+
 [build-dependencies]
 tauri-build.workspace = true
 
@@ -21,11 +24,12 @@ truongstream-core = { path = "../../core" }
 truongstream-macos = { path = "../../platform-macos" }
 truongstream-windows = { path = "../../platform-windows" }
 tauri.workspace = true
+tauri-plugin-autostart.workspace = true
 tauri-plugin-dialog.workspace = true
+tauri-plugin-shell.workspace = true
 tauri-plugin-updater.workspace = true
 tauri-plugin-single-instance.workspace = true
 tauri-plugin-window-state.workspace = true
-reqwest.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

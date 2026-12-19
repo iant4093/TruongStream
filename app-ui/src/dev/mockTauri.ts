@@ -288,7 +288,7 @@ export function installBrowserPreviewMocksIfNeeded(): void {
           monochrome_acros: 'Monochrome Acros',
         };
         activeLut = {
-          title: isCustom ? 'Custom .cube LUT' : titleMap[preset] ?? preset,
+          title: isCustom ? 'Custom .cube LUT' : (titleMap[preset] ?? preset),
           size: 33,
           domain_min: [0, 0, 0],
           domain_max: [1, 1, 1],

@@ -297,9 +297,9 @@ describe('TruongStream Studio UI', () => {
       expect(screen.getAllByText(/3840×2160/).length).toBeGreaterThan(0);
       expect(screen.getByText(/30\.0 fps/)).toBeTruthy();
       expect(screen.getByText('IOSurface #248')).toBeTruthy();
-      expect(
-        (screen.getByLabelText('Local MJPEG stream URL') as HTMLInputElement).value,
-      ).toBe('http://127.0.0.1:49210/stream.mjpeg');
+      expect((screen.getByLabelText('Local MJPEG stream URL') as HTMLInputElement).value).toBe(
+        'http://127.0.0.1:49210/stream.mjpeg',
+      );
       expect(screen.getByRole('button', { name: /Check for Updates/i })).toBeTruthy();
     });
   });
@@ -389,11 +389,21 @@ describe('TruongStream Studio UI', () => {
       expect(screen.getByText(/Set camera dial to M \(Manual\)/i)).toBeTruthy();
     });
 
-    expect((screen.getByRole('combobox', { name: 'Shutter Speed' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('combobox', { name: 'Aperture' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('combobox', { name: 'ISO Sensitivity' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('combobox', { name: 'Exposure Comp (EV)' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('combobox', { name: 'AF Area' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(
+      (screen.getByRole('combobox', { name: 'Shutter Speed' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect((screen.getByRole('combobox', { name: 'Aperture' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(
+      (screen.getByRole('combobox', { name: 'ISO Sensitivity' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole('combobox', { name: 'Exposure Comp (EV)' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect((screen.getByRole('combobox', { name: 'AF Area' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
   });
 
   it('exposes all 10 LUT presets, custom context menu, Clean Output Mode, and hoverable traffic lights', async () => {
@@ -428,7 +438,7 @@ describe('TruongStream Studio UI', () => {
         clientY: 200,
       });
     });
-    const menu = screen.getByRole('menu', { name: 'TruongStream context menu' });
+    const menu = screen.getByRole('menu', { name: 'Context menu' });
     expect(menu).toBeTruthy();
 
     await act(async () => {

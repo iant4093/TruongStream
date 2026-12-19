@@ -1,12 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { X } from 'lucide-react';
-import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
+import { invoke } from '@tauri-apps/api/core';
+import { Check, X } from 'lucide-react';
+import { ContextMenuHost, type ContextMenuItem } from './components/ContextMenu';
 import { LiveViewport } from './components/LiveViewport';
 import { RightInspector } from './components/RightInspector';
 import { TopBar } from './components/TopBar';
 import { UpdateNotice } from './components/UpdateNotice';
-import { availableUpdate, checkForUpdate } from './services/updates';
+import type { UpdateFeedStatus } from './components/UpdateSettingsCard';
 import { useStreamStore } from './state/useStreamStore';
 import { WhatsNewNotice } from './components/WhatsNewNotice';
 
@@ -36,7 +37,6 @@ export const App: React.FC = () => {
   const updateLutConfig = useStreamStore((s) => s.updateLutConfig);
   const setCleanOutputMode = useStreamStore((s) => s.setCleanOutputMode);
 
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [isEdgeToEdge, setIsEdgeToEdge] = useState(false);
 
   const restoreSavedSettings = useStreamStore((s) => s.restoreSavedSettings);
@@ -148,53 +148,49 @@ export const App: React.FC = () => {
     };
   }, [streaming, fpsCap, pollFrame, pollTelemetry]);
 
+  // A check mark for the on/off items; the others keep the same indent.
+  const checkIcon = (on: boolean) =>
+    on ? <Check size={14} /> : <span style={{ width: 14, display: 'inline-block' }} />;
+
   const contextItems: ContextMenuItem[] = [
     ...(connected
       ? [
           {
-            id: 'stream',
             label: streaming ? 'Stop Live View' : 'Start Live View',
-            onSelect: () => void toggleStream(),
+            run: () => void toggleStream(),
           },
           {
-            id: 'af',
             label: 'Trigger Autofocus',
-            onSelect: () => void triggerAutofocus(),
+            run: () => void triggerAutofocus(),
           },
           ...(focusReticle !== null || capabilities?.properties.focus_area?.current.raw === 1
             ? [
                 {
-                  id: 'whole-area-af',
                   label: 'Reset to Whole Area AF',
-                  onSelect: () => void resetToWholeAreaAf(),
+                  run: () => void resetToWholeAreaAf(),
                 },
               ]
             : []),
         ]
       : []),
     {
-      id: 'thirds',
       label: 'Rule-of-Thirds Grid',
-      checked: showThirdsGrid,
-      dividerBefore: connected,
-      onSelect: () => setShowThirdsGrid(!showThirdsGrid),
+      icon: checkIcon(showThirdsGrid),
+      run: () => setShowThirdsGrid(!showThirdsGrid),
     },
     {
-      id: 'split',
       label: 'LUT Split Wipe',
-      checked: splitEnabled,
-      onSelect: () => void setSplitEnabled(!splitEnabled),
+      icon: checkIcon(splitEnabled),
+      run: () => void setSplitEnabled(!splitEnabled),
     },
     {
-      id: 'mirror',
       label: 'Mirror Horizontal',
-      checked: lutConfig.mirror,
-      onSelect: () => void updateLutConfig({ mirror: !lutConfig.mirror }),
+      icon: checkIcon(lutConfig.mirror),
+      run: () => void updateLutConfig({ mirror: !lutConfig.mirror }),
     },
     {
-      id: 'reset-lut',
       label: 'Reset LUT to Neutral',
-      onSelect: () =>
+      run: () =>
         void updateLutConfig({
           presetOrCube: 'neutral',
           isCustomCube: false,
@@ -203,16 +199,13 @@ export const App: React.FC = () => {
         }),
     },
     {
-      id: 'clean-output',
       label: cleanOutputMode ? 'Exit Clean Output Mode' : 'Clean Output Mode',
-      checked: cleanOutputMode,
-      dividerBefore: true,
-      onSelect: () => setCleanOutputMode(!cleanOutputMode),
+      icon: checkIcon(cleanOutputMode),
+      run: () => setCleanOutputMode(!cleanOutputMode),
     },
     {
-      id: 'fullscreen',
       label: 'Toggle Fullscreen',
-      onSelect: () => {
+      run: () => {
         void (async () => {
           try {
             const w = getCurrentWindow();
@@ -225,20 +218,19 @@ export const App: React.FC = () => {
       },
     },
     {
-      id: 'refresh-cameras',
       label: 'Refresh USB Cameras',
-      dividerBefore: true,
-      onSelect: () => void refreshCameras(),
+      run: () => void refreshCameras(),
     },
   ];
+
+  // The shared menu reads the latest items through a ref, so it isn't re-attached every render.
+  const itemsRef = useRef(contextItems);
+  itemsRef.current = contextItems;
+  const appItems = useCallback(() => itemsRef.current, []);
 
   return (
     <div
       className={`app-window-frame${cleanOutputMode ? ' is-clean-output' : ''}${isEdgeToEdge || cleanOutputMode ? ' native-titlebar' : ''}`}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        setContextMenu({ x: e.clientX, y: e.clientY });
-      }}
     >
       {!cleanOutputMode && <TopBar />}
       {!cleanOutputMode && error && (
@@ -258,20 +250,15 @@ export const App: React.FC = () => {
         <LiveViewport />
         {!cleanOutputMode && <RightInspector />}
       </main>
-      {contextMenu && (
-        <ContextMenu
-          x={contextMenu.x}
-          y={contextMenu.y}
-          items={contextItems}
-          onClose={() => setContextMenu(null)}
-        />
-      )}
+      <ContextMenuHost appItems={appItems} />
       <WhatsNewNotice appName="TruongStream" />
       <UpdateNotice
         appName="TruongStream"
         hidden={cleanOutputMode || inspectorTab === 'system'}
-        // Leave a found update alone: re-checking could swap it out during an install.
-        check={async () => (availableUpdate() ?? (await checkForUpdate()))?.version ?? null}
+        check={async () => {
+          const feed = await invoke<UpdateFeedStatus>('check_update_feed');
+          return feed.available ? feed.version : null;
+        }}
         onView={() => useStreamStore.getState().setActiveTab('system')}
       />
     </div>

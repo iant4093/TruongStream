@@ -1,12 +1,11 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
-use tauri::{Emitter, Manager, RunEvent, State};
-use tauri_plugin_updater::UpdaterExt;
+use tauri::{Manager, RunEvent, State};
 use tracing::{error, info, warn};
 use truongstream_core::drivers::{
     discover_usb_cameras, open_usb_driver, CameraBrand, CameraCapabilities, CameraPropertyId,
@@ -21,16 +20,22 @@ mod about;
 mod auto_update;
 mod custom_lut;
 // Shared modules from the template: each app uses only some of their helpers.
+#[cfg(test)]
+mod command_check;
 #[allow(dead_code)]
 pub mod data_home;
 mod error_log;
+#[allow(dead_code)]
+mod main_window;
 mod mjpeg_output;
-mod post_update;
 #[allow(dead_code)]
 mod quit;
 mod settings_file;
+#[allow(dead_code)]
 mod tray;
 mod tray_popover;
+#[allow(dead_code)]
+mod updater;
 use mjpeg_output::{FullFrameEncoder, JpegOutput};
 
 #[cfg(target_os = "windows")]
@@ -886,14 +891,31 @@ fn get_tray_status(state: State<'_, Arc<AppState>>) -> TrayStatusInfo {
     }
 }
 
+/// The mini view's Open button.
 #[tauri::command]
-fn show_main_window_cmd(app: tauri::AppHandle) {
-    tray::show_main_window(&app);
+fn show_main_window(app: tauri::AppHandle) {
+    main_window::show(&app);
 }
 
-#[tauri::command]
-fn quit_app_cmd(app: tauri::AppHandle) {
-    quit::ask_to_quit(&app);
+/// What Quit does once it's confirmed: closes the camera session off the main thread, then exits.
+fn quit_app(app: &tauri::AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Some(state) = app.try_state::<Arc<AppState>>() {
+            state.shutdown_camera();
+        }
+        app.exit(0);
+    });
+}
+
+/// The tray menu's own lines: which camera is connected and how many apps use it.
+fn tray_items(state: &AppState) -> Vec<tray::Item> {
+    let (camera, viewers) = state.tray_status_lines();
+    vec![
+        tray::Item::separator(),
+        tray::Item::new("status-camera", camera).enabled(false),
+        tray::Item::new("status-viewers", viewers).enabled(false),
+    ]
 }
 
 #[tauri::command]
@@ -941,169 +963,47 @@ async fn activate_camera_extension(state: State<'_, Arc<AppState>>) -> Result<St
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-async fn update_feed_status(app: tauri::AppHandle) -> String {
-    let url = app
-        .config()
-        .plugins
-        .0
-        .get("updater")
-        .and_then(|u| u.get("endpoints"))
-        .and_then(|e| e.get(0))
-        .and_then(|e| e.as_str())
-        .unwrap_or_default()
-        .to_owned();
-    if url.is_empty() {
-        return "no update feed is configured".into();
-    }
-    let client = match reqwest::Client::builder()
-        .user_agent("tauri-updater")
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => return e.to_string(),
-    };
-    match client.get(&url).send().await {
-        Ok(res) if res.status().is_success() => "ok".into(),
-        Ok(res) if res.status() == reqwest::StatusCode::NOT_FOUND => "feed_not_found".into(),
-        Ok(res) => format!("GitHub answered HTTP {}", res.status()),
-        Err(e) if e.is_timeout() => "GitHub didn’t answer within 15 seconds".into(),
-        Err(e) if e.is_connect() => "couldn’t connect to GitHub (offline, VPN or firewall?)".into(),
-        Err(e) => e.to_string(),
+/// TruongStream's side of the shared updater (`updater.rs`): an update closes the camera
+/// session before the installer replaces the app.
+pub struct StreamUpdate {
+    camera: Arc<AppState>,
+    data_dir: PathBuf,
+    update_flag: Arc<AtomicBool>,
+    quiesce_flag: Arc<AtomicBool>,
+}
+
+impl StreamUpdate {
+    /// True while TruongStream is downloading or installing its own update.
+    fn installing(&self) -> bool {
+        self.update_flag.load(Ordering::SeqCst)
     }
 }
 
-const UPDATE_FEED_TIMEOUT: Duration = Duration::from_secs(20);
-static UPDATE_INSTALLING: AtomicBool = AtomicBool::new(false);
-
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FeedUpdate {
-    version: String,
-    current_version: String,
-    date: Option<String>,
-    notes: Option<String>,
+impl updater::UpdaterAppState for StreamUpdate {
+    fn try_lock_update(&self) -> Option<updater::UpdateLockGuard> {
+        updater::UpdateLockGuard::try_acquire(&self.update_flag)
+    }
+    fn enter_update_quiesce(&self) -> updater::UpdateLockGuard {
+        updater::UpdateLockGuard::set_scoped(&self.quiesce_flag)
+    }
+    fn begin_shutdown(&self) {}
+    fn cancel_all_and_wait(&self, _timeout: Duration) {
+        // Stop live view and close the camera's USB session before the app is replaced.
+        self.camera.shutdown_camera();
+    }
+    fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
 }
 
-/// Reads `latest.json` and returns the newer release it offers, if any. The window holds no
-/// `updater` or `process` plugin permission: these commands are its only way to update.
-#[tauri::command]
-async fn check_update_feed(app: tauri::AppHandle) -> Result<Option<FeedUpdate>, String> {
-    let updater = app
-        .updater_builder()
-        .timeout(UPDATE_FEED_TIMEOUT)
-        .build()
-        .map_err(|e| e.to_string())?;
-    let update = updater.check().await.map_err(|e| e.to_string())?;
-    Ok(update.map(|u| FeedUpdate {
-        date: u
-            .raw_json
-            .get("pub_date")
-            .and_then(|d| d.as_str())
-            .map(str::to_owned),
-        version: u.version,
-        current_version: u.current_version,
-        notes: u.body,
-    }))
-}
-
-/// Downloads and verifies the update, then closes the camera session, installs and restarts.
-/// Progress goes out as `desktop-update-progress` events, at most every 256 KiB.
+/// Settings' Install button. The automatic updater calls `install_update` with `auto` true.
 #[tauri::command]
 async fn install_native_update(app: tauri::AppHandle) -> Result<(), String> {
     install_update(app, false).await
 }
 
-/// The install behind the Settings button (`auto` false) and automatic updates (`auto` true).
-/// An automatic update checks that it can finish on its own before downloading, checks again
-/// that nothing started using the camera meanwhile, and reopens the app as it was.
 async fn install_update(app: tauri::AppHandle, auto: bool) -> Result<(), String> {
-    if UPDATE_INSTALLING
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Err("An update is already being installed.".into());
-    }
-    struct Unlock;
-    impl Drop for Unlock {
-        fn drop(&mut self) {
-            UPDATE_INSTALLING.store(false, Ordering::SeqCst);
-        }
-    }
-    let _unlock = Unlock;
-    if auto {
-        auto_update::can_install_unattended(&app)?;
-    }
-
-    let exit_app = app.clone();
-    let updater = app
-        .updater_builder()
-        .timeout(UPDATE_FEED_TIMEOUT)
-        .on_before_exit(move || {
-            // Windows: the installer is about to replace TruongStream.exe.
-            exit_app.state::<Arc<AppState>>().shutdown_camera();
-            exit_app.cleanup_before_exit();
-        })
-        .build()
-        .map_err(|e| e.to_string())?;
-    let update = updater
-        .check()
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "No update is available.".to_string())?;
-
-    // Download (and verify) first, so a failed download leaves the camera running.
-    let sent = Arc::new(AtomicU64::new(0));
-    let downloaded = Arc::new(AtomicU64::new(0));
-    let progress_app = app.clone();
-    let (dl, last) = (Arc::clone(&downloaded), Arc::clone(&sent));
-    let bytes = update
-        .download(
-            move |chunk, total| {
-                let now = dl.fetch_add(chunk as u64, Ordering::Relaxed) + chunk as u64;
-                if now.saturating_sub(last.load(Ordering::Relaxed)) >= 256 * 1024
-                    || total.is_some_and(|t| now >= t)
-                {
-                    last.store(now, Ordering::Relaxed);
-                    let _ = progress_app.emit(
-                        "desktop-update-progress",
-                        serde_json::json!({ "downloaded": now, "total": total }),
-                    );
-                }
-            },
-            || {},
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let hidden = if auto {
-        // Another app may have started using the camera during the download.
-        let blocker = match app.try_state::<Arc<auto_update::AutoUpdater>>() {
-            Some(au) => au.blocker(&app).await,
-            None => None,
-        };
-        if let Some(reason) = blocker {
-            return Err(format!("{}{reason}", auto_update::BUSY_ERROR_PREFIX));
-        }
-        Some(auto_update::AutoUpdater::relaunch_hidden(&app))
-    } else {
-        None
-    };
-
-    // Stop live view and close the PTP USB session before the app binary is replaced.
-    let camera = Arc::clone(app.state::<Arc<AppState>>().inner());
-    tokio::task::spawn_blocking(move || camera.shutdown_camera())
-        .await
-        .map_err(|e| e.to_string())?;
-    // The copy that starts after the install comes to the front, or opens as it was after an
-    // automatic update.
-    post_update::mark(&app, hidden);
-    if let Err(e) = update.install(bytes) {
-        post_update::clear(&app);
-        return Err(e.to_string());
-    }
-    relaunch_after_update(&app, hidden.is_some());
+    updater::install_update::<StreamUpdate>(app, auto).await
 }
 
 /// What an automatic update must not cut short: another app using the virtual camera or the
@@ -1122,7 +1022,10 @@ async fn stream_busy_reason(app: tauri::AppHandle) -> Option<String> {
 /// What quitting would stop, for the "Quit anyway?" question: an app using the virtual camera
 /// or the OBS feed, or an update being installed. An open live view on its own doesn't count.
 fn quit_busy_reason(app: &tauri::AppHandle) -> Option<String> {
-    if UPDATE_INSTALLING.load(Ordering::SeqCst) {
+    if app
+        .try_state::<StreamUpdate>()
+        .is_some_and(|update| update.installing())
+    {
         return Some("An update is being installed".into());
     }
     let state = app.try_state::<Arc<AppState>>()?;
@@ -1177,9 +1080,8 @@ fn spawn_frame_pipeline(state: Arc<AppState>, handle: tauri::AppHandle) {
                         state.virtual_cam.poll_consumers();
                         idle_since = None;
                     }
-                    if let Some(tray) = handle.try_state::<Arc<tray::TrayStatus>>() {
-                        tray.refresh(&state);
-                    }
+                    // Rebuilds the menu only when a line changed.
+                    let _ = tray::set_items(&handle, &tray_items(&state));
                 }
             }
         });
@@ -1310,75 +1212,6 @@ fn is_local_host_header(req: &str) -> bool {
         })
 }
 
-/// Restarts TruongStream after installing an update without spawning a duplicate macOS Dock icon.
-/// `background` (an automatic update) starts the new copy without bringing it to the front.
-fn relaunch_after_update(app: &tauri::AppHandle, background: bool) -> ! {
-    #[cfg(not(target_os = "macos"))]
-    let _ = background;
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(exe) = tauri::process::current_binary(&app.env()) {
-            if let Some(bundle_root) = macos_app_bundle_root(&exe) {
-                use std::os::unix::process::CommandExt;
-                use std::process::{Command, Stdio};
-
-                let pid = std::process::id().to_string();
-                let script = "pid=\"$1\"; app=\"$2\"; i=0; \
-                              while [ \"$i\" -lt 200 ] && kill -0 \"$pid\" 2>/dev/null; do \
-                                sleep 0.05; i=$((i + 1)); \
-                              done; \
-                              /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f \"$app\" >/dev/null 2>&1 || true; \
-                              if [ \"$3\" = 1 ]; then /usr/bin/open -g \"$app\"; else /usr/bin/open \"$app\"; fi";
-                let spawned = Command::new("/bin/sh")
-                    .arg("-c")
-                    .arg(script)
-                    .arg("--")
-                    .arg(&pid)
-                    .arg(&bundle_root)
-                    .arg(if background { "1" } else { "0" })
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .process_group(0)
-                    .spawn();
-                if spawned.is_ok() {
-                    app.cleanup_before_exit();
-                    std::process::exit(0);
-                }
-            }
-        }
-    }
-
-    app.restart();
-}
-
-#[cfg(target_os = "macos")]
-fn macos_app_bundle_root(exe: &std::path::Path) -> Option<std::path::PathBuf> {
-    use std::ffi::OsStr;
-    use std::path::Component;
-
-    let macos_dir = exe.parent()?;
-    if macos_dir.components().next_back() != Some(Component::Normal(OsStr::new("MacOS"))) {
-        return None;
-    }
-    let contents_dir = macos_dir.parent()?;
-    if contents_dir.components().next_back() != Some(Component::Normal(OsStr::new("Contents"))) {
-        return None;
-    }
-    let bundle_root = contents_dir.parent()?;
-    if bundle_root.extension() != Some(OsStr::new("app")) {
-        return None;
-    }
-    Some(bundle_root.to_path_buf())
-}
-
-/// What the main window keeps between launches: size, position, maximized and full screen.
-pub(crate) const WINDOW_STATE: tauri_plugin_window_state::StateFlags =
-    tauri_plugin_window_state::StateFlags::SIZE
-        .union(tauri_plugin_window_state::StateFlags::POSITION)
-        .union(tauri_plugin_window_state::StateFlags::MAXIMIZED)
-        .union(tauri_plugin_window_state::StateFlags::FULLSCREEN);
-
 /// Where TruongLauncher and the updater look for the automatic-update choice.
 const AUTO_UPDATE_FILE: &str = "auto_update.json";
 
@@ -1416,20 +1249,12 @@ pub fn run() {
     }
     error_log::install_panic_hook(Arc::clone(&error_log));
 
-    let app = tauri::Builder::default()
-        // Must be the first plugin: a second launch focuses the open window and exits before it
-        // touches the camera, the feed server port or the virtual camera.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            tray::show_main_window(app);
-        }))
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(
-            tauri_plugin_window_state::Builder::default()
-                .with_state_flags(WINDOW_STATE)
-                .with_filter(|label| label == "main")
-                .build(),
-        )
+    // One running copy first: a second launch focuses the open window and exits before it
+    // touches the camera, the feed server port or the virtual camera.
+    let builder = main_window::with_standard_plugins(tauri::Builder::default(), |app, _args| {
+        main_window::show(app)
+    });
+    let app = builder
         .setup(move |app| {
             // The one-time move to the TruongStream folder, before anything reads its files.
             // Earlier versions kept the automatic-update choice in Tauri's local identifier
@@ -1462,7 +1287,7 @@ pub fn run() {
             app.manage(Arc::clone(&error_log));
             app.manage(data_home::DataFolder(home.root.clone()));
             app.manage(Arc::new(
-                quit::QuitGuard::new(tray::quit)
+                quit::QuitGuard::new(quit_app)
                     .busy_when(|app| async move { quit_busy_reason(&app) }),
             ));
             #[cfg(target_os = "macos")]
@@ -1476,40 +1301,49 @@ pub fn run() {
                 None
             };
 
-            // The window starts hidden (tauri.conf.json) and is shown below, so an automatic
-            // update that ran while TruongStream sat in the tray can leave it there.
-            let relaunch = post_update::take(app.handle());
+            // How this start opens after an in-app update. Versions before 1.0.128 left the
+            // marker in Tauri's local identifier folder.
+            let relaunch = updater::take_post_update_marker(&home.root).or_else(|| {
+                old_local
+                    .as_deref()
+                    .and_then(updater::take_post_update_marker)
+            });
             // Built here, after the single-instance check, so a second launch never opens the
             // GPU pipeline or the virtual camera sink.
             // USB cameras open through Windows' own driver when WinUSB isn't installed.
             #[cfg(target_os = "windows")]
             truongstream_windows::ensure_wpd_transport_registered();
-            app.manage(Arc::new(AppState::default()));
-            let has_tray = match tray::setup_system_tray(app.handle()) {
+            let state = Arc::new(AppState::default());
+            app.manage(Arc::clone(&state));
+            app.manage(StreamUpdate {
+                camera: Arc::clone(&state),
+                data_dir: home.root.clone(),
+                update_flag: Arc::new(AtomicBool::new(false)),
+                quiesce_flag: Arc::new(AtomicBool::new(false)),
+            });
+            let has_tray = match tray::setup(app.handle(), &tray_items(&state), |_, _| {}) {
                 Ok(()) => true,
                 Err(err) => {
                     warn!(error = %err, "could not add the tray icon");
                     false
                 }
             };
+            // The window comes from tauri.conf.json: TruongStream keeps its own title bar and
+            // frame. Closing it hides it to the tray; the camera, the feed and the virtual
+            // camera keep running until Quit. Without a tray icon there'd be no way back, so
+            // closing quits as before.
             if let Some(window) = app.get_webview_window("main") {
-                match relaunch {
-                    // Stay in the tray, as before the automatic update.
-                    Some(post_update::Relaunch::Hidden) if has_tray => {}
-                    // After an automatic update, show the window without taking focus.
-                    Some(post_update::Relaunch::Background) => {
-                        let _ = window.show();
-                    }
-                    // After an update the user started, bring the window to the front: macOS
-                    // may start the new copy behind other apps.
-                    Some(_) => {
-                        let _ = window.show();
-                        let _ = window.unminimize();
-                        let _ = window.set_focus();
-                    }
-                    None => {
-                        let _ = window.show();
-                    }
+                if has_tray {
+                    let main_win = window.clone();
+                    window.on_window_event(move |event| {
+                        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                            api.prevent_close();
+                            main_window::hide_to_tray(&main_win);
+                        }
+                    });
+                    main_window::open_on_start(&window, relaunch);
+                } else {
+                    main_window::show(app.handle());
                 }
             }
             let auto_updater = auto_update::AutoUpdater::load(
@@ -1522,35 +1356,6 @@ pub fn run() {
                 auto_update::busy_check(stream_busy_reason),
                 auto_update::installer(|app| install_update(app, true)),
             );
-            // Closing the window hides it; the camera, the feed and the virtual camera keep
-            // running until Quit in the tray (Windows) or menu bar (macOS). Without a tray icon
-            // there'd be no way back, so closing quits as before.
-            if let Some(window) = app.get_webview_window("main").filter(|_| has_tray) {
-                let main_win = window.clone();
-                window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        if !main_win.is_fullscreen().unwrap_or(false) {
-                            let _ = tauri_plugin_window_state::AppHandleExt::save_window_state(
-                                main_win.app_handle(),
-                                WINDOW_STATE,
-                            );
-                        }
-                        #[cfg(target_os = "macos")]
-                        if main_win.is_fullscreen().unwrap_or(false) {
-                            let _ = main_win.set_fullscreen(false);
-                            // Leave the full-screen Space before hiding, or macOS shows an empty one.
-                            let win_later = main_win.clone();
-                            std::thread::spawn(move || {
-                                std::thread::sleep(Duration::from_millis(650));
-                                let _ = win_later.hide();
-                            });
-                            return;
-                        }
-                        let _ = main_win.hide();
-                    }
-                });
-            }
             let st = app.state::<Arc<AppState>>();
             // Once set up, the Windows virtual camera is there for Zoom or Teams whenever
             // TruongStream runs, with or without a camera connected.
@@ -1596,12 +1401,10 @@ pub fn run() {
             set_system_config,
             get_telemetry,
             get_tray_status,
-            show_main_window_cmd,
-            quit_app_cmd,
+            show_main_window,
             set_hdmi_input,
             activate_camera_extension,
-            update_feed_status,
-            check_update_feed,
+            updater::check_update_feed,
             install_native_update,
             auto_update::get_auto_update,
             auto_update::set_auto_update,
@@ -1618,13 +1421,23 @@ pub fn run() {
                 state.virtual_cam.shutdown();
             }
         }
-        #[cfg(target_os = "macos")]
-        RunEvent::Reopen {
-            has_visible_windows: false,
-            ..
-        } => tray::show_main_window(app_handle),
-        _ => {}
+        _ => main_window::on_run_event(app_handle, &event),
     });
+}
+
+#[cfg(test)]
+mod command_tests {
+    #[test]
+    fn every_command_is_registered_listed_and_allowed() {
+        crate::command_check::check(
+            include_str!("lib.rs"),
+            include_str!("../build.rs"),
+            &[
+                include_str!("../capabilities/main.json"),
+                include_str!("../capabilities/tray.json"),
+            ],
+        );
+    }
 }
 
 #[cfg(test)]

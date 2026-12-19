@@ -11,8 +11,10 @@
     "allow-get-tray-status",
     "allow-start-stream",
     "allow-stop-stream",
-    "allow-show-main-window-cmd",
-    "allow-quit-app-cmd",
+    "allow-show-main-window",
+    "allow-request-quit",
+    "allow-settings-all",
+    "allow-log-error",
     "allow-get-theme"
   ]
 }

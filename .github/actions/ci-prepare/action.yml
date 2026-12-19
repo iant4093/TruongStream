@@ -1,5 +1,5 @@
-name: "TruongStream: macOS USB build dependencies"
-description: "macOS USB build dependencies, run by the shared CI workflow (ci-prepare)."
+name: "TruongStream: CI prepare"
+description: "macOS USB build dependencies and the template copy check, run by the shared CI workflow (ci-prepare)."
 runs:
   using: composite
   steps:
@@ -7,3 +7,10 @@ runs:
       if: runner.os == 'macOS'
       shell: bash
       run: brew list libusb >/dev/null 2>&1 || brew install libusb
+    - name: Template copies
+      # Lists shared files edited here or changed in TruongTemplate since they were copied, as
+      # warnings; never fails the build. Once per run is enough.
+      if: runner.os == 'macOS'
+      shell: bash
+      working-directory: app-ui
+      run: node scripts/template-sync.mjs check --ci
