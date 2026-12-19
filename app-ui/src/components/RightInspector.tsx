@@ -492,7 +492,7 @@ export const RightInspector: React.FC = () => {
                     aria-label="Copy stream URL"
                     onClick={() => void copyStreamUrl()}
                   >
-                    {copiedUrl ? <Check size={13} /> : <Copy size={13} />}
+                    {copiedUrl ? <Check size={13} className="is-done" /> : <Copy size={13} />}
                     <span>{copiedUrl ? 'Copied' : 'Copy'}</span>
                   </button>
                 </div>
