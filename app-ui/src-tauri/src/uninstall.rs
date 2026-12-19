@@ -235,15 +235,15 @@ pub fn clear_rebuildable(identifier: &str) {
 // TruongStream
 
 /// The uninstall clean-up for TruongStream. It has no login item. Its own folder
-/// (`data_home.rs`) loses its cache and logs, and goes entirely when the user chose to delete
-/// the app's data; it holds nothing of the user's own.
+/// (`data_home.rs`) loses its cache and logs, and its settings and data too when the user chose
+/// to delete the app's data. The folder itself stays: on Windows it is also the install folder.
 pub fn run(cleanup: Cleanup) {
     clear_rebuildable("com.iantruong.truongstream");
     let home = truongstream_app_lib::data_home::Home::for_app("TruongStream");
     remove_dir_keeping(&home.cache(), &[]);
     remove_dir_keeping(&home.logs(), &[]);
     if cleanup.delete_data {
-        remove_dir_keeping(&home.root, &[]);
+        home.remove_app_data(&[]);
     }
     // The Windows virtual camera lives in Program Files and the machine-wide registry, so
     // removing it takes one admin prompt. Skipped when it was never turned on.

@@ -1379,6 +1379,23 @@ pub(crate) const WINDOW_STATE: tauri_plugin_window_state::StateFlags =
         .union(tauri_plugin_window_state::StateFlags::MAXIMIZED)
         .union(tauri_plugin_window_state::StateFlags::FULLSCREEN);
 
+/// Where TruongLauncher and the updater look for the automatic-update choice.
+const AUTO_UPDATE_FILE: &str = "auto_update.json";
+
+/// 1.0.121 moved the automatic-update choice to `data/auto_update.json`; the shared layout
+/// keeps it in the folder root, where TruongLauncher reads it. Moves it there once.
+fn move_auto_update_to_root(root: &Path) {
+    let misplaced = root.join("data").join(AUTO_UPDATE_FILE);
+    let target = root.join(AUTO_UPDATE_FILE);
+    if misplaced.is_file() && !target.exists() {
+        if let Err(err) = std::fs::rename(&misplaced, &target) {
+            warn!(error = %err, "could not move the automatic-update choice");
+        }
+    } else if misplaced.is_file() {
+        let _ = std::fs::remove_file(&misplaced);
+    }
+}
+
 pub fn run() {
     // TruongStream's own folder: settings.json, data/, cache/ and logs/errors.log (errors only).
     let home = data_home::Home::for_app("TruongStream");
@@ -1425,10 +1442,13 @@ pub fn run() {
                 items.push(data_home::Item::copy(
                     "auto_update",
                     old.join("auto_update.json"),
-                    "data/auto_update.json",
+                    AUTO_UPDATE_FILE,
                 ));
             }
             let outcome = data_home::migrate(&home, &items);
+            if outcome.current {
+                move_auto_update_to_root(&home.root);
+            }
             if let Err(err) = home.ensure_dirs() {
                 error!(error = %err, "could not create the TruongStream folder");
             }
@@ -1449,6 +1469,7 @@ pub fn run() {
             if let Err(err) = quit::install_mac_menu(app.handle()) {
                 warn!(error = %err, "could not add the Quit menu item");
             }
+            // TruongLauncher reads the automatic-update choice from the folder root.
             let auto_update_dir = if old_local.is_some() {
                 outcome.path("auto_update").parent().map(Path::to_path_buf)
             } else {
@@ -1491,8 +1512,9 @@ pub fn run() {
                     }
                 }
             }
-            let auto_updater =
-                auto_update::AutoUpdater::load(&auto_update_dir.unwrap_or_else(|| home.data()));
+            let auto_updater = auto_update::AutoUpdater::load(
+                &auto_update_dir.unwrap_or_else(|| home.root.clone()),
+            );
             app.manage(Arc::clone(&auto_updater));
             auto_update::start(
                 app.handle(),
@@ -1603,6 +1625,32 @@ pub fn run() {
         } => tray::show_main_window(app_handle),
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod auto_update_location_tests {
+    use super::*;
+
+    #[test]
+    fn moves_the_misplaced_choice_to_the_folder_root_once() {
+        let root = std::env::temp_dir().join(format!("ts-au-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::write(
+            root.join("data").join(AUTO_UPDATE_FILE),
+            b"{\"enabled\":false}",
+        )
+        .unwrap();
+        move_auto_update_to_root(&root);
+        assert_eq!(
+            std::fs::read(root.join(AUTO_UPDATE_FILE)).unwrap(),
+            b"{\"enabled\":false}"
+        );
+        assert!(!root.join("data").join(AUTO_UPDATE_FILE).exists());
+        move_auto_update_to_root(&root);
+        assert!(root.join(AUTO_UPDATE_FILE).is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]
