@@ -1,0 +1,9 @@
+name: "TruongStream: macOS USB build dependencies"
+description: "macOS USB build dependencies, run by the shared CI workflow (ci-prepare)."
+runs:
+  using: composite
+  steps:
+    - name: Install macOS USB build dependencies
+      if: runner.os == 'macOS'
+      shell: bash
+      run: brew list libusb >/dev/null 2>&1 || brew install libusb
