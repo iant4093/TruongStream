@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-custom-lut"
+description = "Enables the save_custom_lut command without any pre-configured scope."
+commands.allow = ["save_custom_lut"]
+
+[[permission]]
+identifier = "deny-save-custom-lut"
+description = "Denies the save_custom_lut command without any pre-configured scope."
+commands.deny = ["save_custom_lut"]

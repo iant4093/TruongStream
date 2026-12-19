@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { create } from 'zustand';
+import { getSetting, setSetting } from '../lib/appSettings';
 import type {
   CameraCapabilities,
   CameraPropertyId,
@@ -96,32 +97,43 @@ const DEFAULT_LUT_CONFIG: LutUiConfig = {
   crop: 1.0,
 };
 
-// Settings live in TruongStream's own folder (settings.json), so they survive updates. Earlier
-// versions kept them in the web view's storage under these keys; they're moved once and the
-// old copy is removed 30 days later.
-const LEGACY_SETTINGS_KEY = 'truongstream.settings.v1';
+// The look and output choices live in settings.json (`stream.settings`, appSettings.ts); the
+// custom .cube text, which can be megabytes, in data/custom-lut.cube (custom_lut.rs). Versions
+// before 1.0.69 kept both in the web view's storage: main.tsx brings the small part over once,
+// and the cube comes over the first time it's needed. The old copies are left alone.
+type Json = Parameters<typeof setSetting>[1];
+const SETTINGS_KEY = 'stream.settings';
 const LEGACY_CUBE_KEY = 'truongstream.customCube.v1';
-const LEGACY_MOVED_KEY = 'truongstream.settings.movedAt';
-const LEGACY_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
-const SAVE_DELAY_MS = 400;
 
 interface SavedSettings {
   lut: LutUiConfig;
   system: SystemConfig;
 }
 
-interface StoredSettings {
-  lut?: Partial<LutUiConfig>;
-  system?: SystemConfig;
-  cube?: string;
+async function loadCustomCube(): Promise<string | null> {
+  const cube = await invoke<string | null>('load_custom_lut').catch(() => null);
+  if (cube) return cube;
+  let legacy: string | null = null;
+  try {
+    legacy = window.localStorage.getItem(LEGACY_CUBE_KEY);
+  } catch {
+    legacy = null;
+  }
+  if (legacy) {
+    // Moved once; if the folder can't be written, the old copy is used again next start.
+    await invoke('save_custom_lut', { cube: legacy }).catch(() => {});
+  }
+  return legacy;
 }
 
-function toSaved(stored: StoredSettings | null): SavedSettings | null {
+async function loadSettings(): Promise<SavedSettings | null> {
+  const stored = getSetting<Json>(SETTINGS_KEY, null) as unknown as Partial<SavedSettings> | null;
   if (!stored?.lut || !stored.system) return null;
   const lut = { ...DEFAULT_LUT_CONFIG, ...stored.lut };
   if (lut.isCustomCube) {
-    if (stored.cube) {
-      lut.presetOrCube = stored.cube;
+    const cube = await loadCustomCube();
+    if (cube) {
+      lut.presetOrCube = cube;
     } else {
       Object.assign(lut, { presetOrCube: 'neutral', isCustomCube: false, customLabel: null });
     }
@@ -129,79 +141,19 @@ function toSaved(stored: StoredSettings | null): SavedSettings | null {
   return { lut, system: stored.system };
 }
 
-function readLegacySettings(): StoredSettings | null {
-  try {
-    const raw = window.localStorage.getItem(LEGACY_SETTINGS_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as StoredSettings;
-    const cube = window.localStorage.getItem(LEGACY_CUBE_KEY);
-    return cube ? { ...parsed, cube } : parsed;
-  } catch {
-    return null;
-  }
-}
-
-/** Drops the web view's old copy once it has been kept for 30 days after the move. */
-function forgetLegacySettingsWhenDue(): void {
-  try {
-    const movedAt = Number(window.localStorage.getItem(LEGACY_MOVED_KEY));
-    if (movedAt > 0 && Date.now() - movedAt > LEGACY_KEEP_MS) {
-      window.localStorage.removeItem(LEGACY_SETTINGS_KEY);
-      window.localStorage.removeItem(LEGACY_CUBE_KEY);
-      window.localStorage.removeItem(LEGACY_MOVED_KEY);
-    }
-  } catch {
-    // Storage unavailable: nothing to clean up.
-  }
-}
-
-/**
- * The saved settings from TruongStream's folder. On the first start of this version they come
- * from the web view's storage instead and are written to the folder; the old copy stays (unused)
- * for 30 days in case the move needs undoing.
- */
-async function loadSettings(): Promise<SavedSettings | null> {
-  let stored = await invoke<StoredSettings | null>('load_stream_settings').catch(() => null);
-  if (!stored) {
-    const legacy = readLegacySettings();
-    if (legacy && toSaved(legacy)) {
-      const { cube, ...small } = legacy;
-      try {
-        await invoke('save_stream_settings', { settings: small, cube: cube ?? null });
-        window.localStorage.setItem(LEGACY_MOVED_KEY, String(Date.now()));
-      } catch {
-        // Not moved this time (folder unwritable): use the old copy and try again next start.
-      }
-      stored = legacy;
-    }
-  } else {
-    forgetLegacySettingsWhenDue();
-  }
-  return toSaved(stored);
-}
-
-let pendingSave: { timer: ReturnType<typeof setTimeout>; cube: string | null } | null = null;
-
-/**
- * Saves after a short pause, so dragging a slider writes the file once. A changed custom cube
- * is carried to the next write even if a slider move replaces the pending save.
- */
 function saveSettings(lut: LutUiConfig, system: SystemConfig, cubeChanged = false): void {
-  const cube =
-    cubeChanged && lut.isCustomCube ? lut.presetOrCube : (pendingSave?.cube ?? null);
-  if (pendingSave) clearTimeout(pendingSave.timer);
-  // The custom cube text is stored once on its own, so slider moves only rewrite the small entry.
+  if (cubeChanged && lut.isCustomCube) {
+    invoke('save_custom_lut', { cube: lut.presetOrCube }).catch(() => {
+      // Folder unwritable: the LUT just won't survive a restart.
+    });
+  }
+  // The custom cube text is stored on its own, so slider moves only rewrite this small entry
+  // (saved a quarter second after the last move).
   const small: SavedSettings = {
     lut: lut.isCustomCube ? { ...lut, presetOrCube: '' } : lut,
     system,
   };
-  const timer = setTimeout(() => {
-    pendingSave = null;
-    invoke('save_stream_settings', { settings: small, cube }).catch(() => {
-      // Folder unwritable: settings just won't survive a restart.
-    });
-  }, SAVE_DELAY_MS);
-  pendingSave = { timer, cube };
+  setSetting(SETTINGS_KEY, small as unknown as Json);
 }
 
 function findShutterForFps(caps: CameraCapabilities | null, fpsCap: number): number | null {

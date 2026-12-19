@@ -5,6 +5,7 @@ import { App } from '../src/App';
 import { WindowControls } from '../src/components/WindowControls';
 import { installBrowserPreviewMocksIfNeeded } from '../src/dev/mockTauri';
 import { useStreamStore } from '../src/state/useStreamStore';
+import { importLocalStorage, loadAppSettings } from '../src/lib/appSettings';
 
 const { winState, mockWindow } = vi.hoisted(() => {
   const winState = {
@@ -47,6 +48,8 @@ afterEach(async () => {
   winState.fullscreen = false;
   vi.clearAllMocks();
   window.localStorage.clear();
+  // Start each test from an empty settings.json (the preview mock keeps nothing).
+  await loadAppSettings();
   await useStreamStore.getState().disconnectCamera();
   useStreamStore.setState(initialState, true);
 });
@@ -68,6 +71,8 @@ describe('TruongStream Studio UI', () => {
         system: { resolution: '4k', fpsCap: 30, autoSleepSensor: false },
       }),
     );
+    // What main.tsx does before the first paint: bring the old web view copy over once.
+    importLocalStorage({ 'truongstream.settings.v1': 'stream.settings' });
 
     render(<App />);
 

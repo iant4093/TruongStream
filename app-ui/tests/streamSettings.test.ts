@@ -2,21 +2,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { calls, folder } = vi.hoisted(() => ({
-  calls: [] as { cmd: string; args: unknown }[],
-  folder: { value: null as unknown },
+  calls: [] as { cmd: string; args: Record<string, unknown> | undefined }[],
+  folder: { settings: {} as Record<string, unknown>, cube: null as string | null },
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (cmd: string, args?: Record<string, unknown>) => {
     calls.push({ cmd, args });
     switch (cmd) {
-      case 'load_stream_settings':
-        return folder.value;
-      case 'save_stream_settings':
-        folder.value = { ...(args?.settings as object), cube: args?.cube ?? undefined };
+      case 'settings_all':
+        return { ...folder.settings };
+      case 'settings_set':
+        folder.settings[args!.key as string] = args!.value;
+        return null;
+      case 'load_custom_lut':
+        return folder.cube;
+      case 'save_custom_lut':
+        folder.cube = args!.cube as string;
         return null;
       case 'set_system_config':
-        return (args as { resolution: string; fpsCap: number; autoSleepSensor: boolean }) ?? null;
+        return args ?? null;
       case 'set_lut_config':
         return { title: 'LUT', size: 33, domain_min: [0, 0, 0], domain_max: [1, 1, 1], texel_count: 1 };
       default:
@@ -25,6 +30,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   },
 }));
 
+import { importLocalStorage, loadAppSettings } from '../src/lib/appSettings';
 import { useStreamStore } from '../src/state/useStreamStore';
 
 const LEGACY = {
@@ -32,41 +38,55 @@ const LEGACY = {
   system: { resolution: '1080p', fpsCap: 60, autoSleepSensor: false },
 };
 
+async function startApp() {
+  await loadAppSettings();
+  importLocalStorage({ 'truongstream.settings.v1': 'stream.settings' });
+  await useStreamStore.getState().restoreSavedSettings();
+}
+
 describe('saved settings', () => {
   beforeEach(() => {
+    (window as unknown as { __TAURI_INTERNALS__: object }).__TAURI_INTERNALS__ = {};
     calls.length = 0;
-    folder.value = null;
+    folder.settings = {};
+    folder.cube = null;
     localStorage.clear();
   });
 
-  it('moves settings out of the web view storage once and keeps the old copy', async () => {
+  it('moves the look, output and custom LUT out of the web view storage once', async () => {
     localStorage.setItem('truongstream.settings.v1', JSON.stringify(LEGACY));
     localStorage.setItem('truongstream.customCube.v1', 'LUT_3D_SIZE 2');
 
-    await useStreamStore.getState().restoreSavedSettings();
+    await startApp();
+    await new Promise((resolve) => setTimeout(resolve, 300));
 
-    const saves = calls.filter((c) => c.cmd === 'save_stream_settings');
-    expect(saves).toHaveLength(1);
-    expect(saves[0].args).toMatchObject({ cube: 'LUT_3D_SIZE 2', settings: { system: { fpsCap: 60 } } });
-    expect(useStreamStore.getState().lutConfig).toMatchObject({ intensity: 0.6, mirror: true, presetOrCube: 'LUT_3D_SIZE 2' });
+    expect(folder.settings['stream.settings']).toMatchObject({ system: { fpsCap: 60 } });
+    expect(folder.cube).toBe('LUT_3D_SIZE 2');
+    expect(useStreamStore.getState().lutConfig).toMatchObject({
+      intensity: 0.6,
+      mirror: true,
+      presetOrCube: 'LUT_3D_SIZE 2',
+    });
+    // The old copy is left alone, so an older build still finds it.
     expect(localStorage.getItem('truongstream.settings.v1')).not.toBeNull();
-    expect(Number(localStorage.getItem('truongstream.settings.movedAt'))).toBeGreaterThan(0);
 
     // The next start reads the folder and doesn't move anything again.
     calls.length = 0;
-    await useStreamStore.getState().restoreSavedSettings();
-    expect(calls.some((c) => c.cmd === 'save_stream_settings')).toBe(false);
+    await startApp();
+    expect(calls.some((c) => c.cmd === 'save_custom_lut')).toBe(false);
     expect(useStreamStore.getState().lutConfig.presetOrCube).toBe('LUT_3D_SIZE 2');
   });
 
-  it('removes the old copy 30 days after the move', async () => {
-    folder.value = { ...LEGACY, cube: 'LUT_3D_SIZE 2' };
-    localStorage.setItem('truongstream.settings.v1', JSON.stringify(LEGACY));
-    localStorage.setItem('truongstream.settings.movedAt', String(Date.now() - 31 * 24 * 60 * 60 * 1000));
-
-    await useStreamStore.getState().restoreSavedSettings();
-
-    expect(localStorage.getItem('truongstream.settings.v1')).toBeNull();
-    expect(localStorage.getItem('truongstream.settings.movedAt')).toBeNull();
+  it('saves a slider move once, after the drag', async () => {
+    await startApp();
+    calls.length = 0;
+    const store = useStreamStore.getState();
+    await store.updateLutConfig({ intensity: 0.3 });
+    await store.updateLutConfig({ intensity: 0.4 });
+    await store.updateLutConfig({ intensity: 0.5 });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const saves = calls.filter((c) => c.cmd === 'settings_set');
+    expect(saves).toHaveLength(1);
+    expect(folder.settings['stream.settings']).toMatchObject({ lut: { intensity: 0.5 } });
   });
 });
