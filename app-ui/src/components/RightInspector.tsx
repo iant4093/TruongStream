@@ -203,7 +203,7 @@ export const RightInspector: React.FC = () => {
               )}
               {!capabilities ? (
                 <div className="toggle-description">
-                  Connect a camera to discover its live shutter, aperture, ISO, and white balance descriptors.
+                  Connect a camera to see its controls.
                 </div>
               ) : (
                 PROPERTY_ORDER.map(({ id, label }) => {
@@ -343,13 +343,11 @@ export const RightInspector: React.FC = () => {
               <SectionTitle>Framing & Geometry</SectionTitle>
               <ToggleRow
                 label="Mirror Horizontal"
-                description="Flip preview and virtual webcam horizontally"
                 checked={lutConfig.mirror}
                 onChange={(mirror) => void updateLutConfig({ mirror })}
               />
               <ToggleRow
                 label="Flip Vertical"
-                description="Invert vertical orientation for rigged setups"
                 checked={lutConfig.flip}
                 onChange={(flip) => void updateLutConfig({ flip })}
               />
@@ -459,7 +457,7 @@ export const RightInspector: React.FC = () => {
 
               <ToggleRow
                 label="Auto-Sleep Sensor Protection"
-                description="Pause the camera feed after 30 s when the window is hidden and nothing is using the virtual camera or MJPEG stream"
+                description="Pauses the camera when nothing is watching"
                 checked={systemConfig.autoSleepSensor}
                 onChange={(autoSleepSensor) => void updateSystemConfig({ autoSleepSensor })}
               />
