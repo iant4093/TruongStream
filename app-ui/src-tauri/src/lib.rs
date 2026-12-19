@@ -16,10 +16,10 @@ use truongstream_core::lut::{
 };
 use truongstream_core::ring_buffer::MailboxRingBuffer;
 
-mod theme;
 mod auto_update;
 mod mjpeg_output;
 mod post_update;
+mod theme;
 mod tray;
 mod tray_popover;
 use mjpeg_output::{FullFrameEncoder, JpegOutput};
