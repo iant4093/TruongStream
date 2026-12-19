@@ -27,9 +27,11 @@ const textDecoder = new TextDecoder();
  * and the optional ungraded JPEG. Returns null for an empty reply (no new frame).
  */
 export function decodeFramePacket(data: ArrayBuffer | Uint8Array | number[]): FramePacket | null {
-  const bytes =
+  // Frames come from the app over IPC, never from shared memory, so a Uint8Array here is
+  // always backed by a plain ArrayBuffer, which is what Blob needs.
+  const bytes: Uint8Array<ArrayBuffer> =
     data instanceof Uint8Array
-      ? data
+      ? (data as Uint8Array<ArrayBuffer>)
       : data instanceof ArrayBuffer
         ? new Uint8Array(data)
         : Uint8Array.from(data);
