@@ -44,7 +44,8 @@ export const TrayApp: React.FC = () => {
 
   useMiniViewVisibility(() => {
     void refresh();
-    if (timer.current === null) timer.current = window.setInterval(() => void refresh(), REFRESH_MS);
+    if (timer.current === null)
+      timer.current = window.setInterval(() => void refresh(), REFRESH_MS);
   }, stop);
 
   useEffect(() => {
@@ -99,9 +100,10 @@ export const TrayApp: React.FC = () => {
             disabled={!info}
             onClick={() => {
               if (!info) return;
-              void navigator.clipboard
-                .writeText(info.stream_url)
-                .then(() => setCopied(true), (err) => setError(message(err)));
+              void navigator.clipboard.writeText(info.stream_url).then(
+                () => setCopied(true),
+                (err) => setError(message(err)),
+              );
             }}
           >
             {copied ? <Check size={13} /> : <Copy size={13} />}

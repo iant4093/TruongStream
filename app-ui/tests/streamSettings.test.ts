@@ -23,7 +23,13 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'set_system_config':
         return args ?? null;
       case 'set_lut_config':
-        return { title: 'LUT', size: 33, domain_min: [0, 0, 0], domain_max: [1, 1, 1], texel_count: 1 };
+        return {
+          title: 'LUT',
+          size: 33,
+          domain_min: [0, 0, 0],
+          domain_max: [1, 1, 1],
+          texel_count: 1,
+        };
       default:
         return null;
     }
@@ -34,7 +40,15 @@ import { importLocalStorage, loadAppSettings } from '../src/lib/appSettings';
 import { useStreamStore } from '../src/state/useStreamStore';
 
 const LEGACY = {
-  lut: { presetOrCube: '', isCustomCube: true, customLabel: 'film.cube', intensity: 0.6, mirror: true, flip: false, crop: 1 },
+  lut: {
+    presetOrCube: '',
+    isCustomCube: true,
+    customLabel: 'film.cube',
+    intensity: 0.6,
+    mirror: true,
+    flip: false,
+    crop: 1,
+  },
   system: { resolution: '1080p', fpsCap: 60, autoSleepSensor: false },
 };
 

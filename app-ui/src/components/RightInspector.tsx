@@ -128,7 +128,9 @@ export const RightInspector: React.FC = () => {
               <div className="panel">
                 <div className="diag-row">
                   <span>Body</span>
-                  <span className="tabular-mono">{capabilities?.camera_model ?? 'Not connected'}</span>
+                  <span className="tabular-mono">
+                    {capabilities?.camera_model ?? 'Not connected'}
+                  </span>
                 </div>
                 <div className="diag-row">
                   <span>Lens</span>
@@ -141,7 +143,8 @@ export const RightInspector: React.FC = () => {
                 <div className="diag-row">
                   <span>Battery</span>
                   <span className="tabular-mono">
-                    {capabilities?.battery_percent !== null && capabilities?.battery_percent !== undefined
+                    {capabilities?.battery_percent !== null &&
+                    capabilities?.battery_percent !== undefined
                       ? `${capabilities.battery_percent}%`
                       : 'USB / AC'}
                   </span>
@@ -158,9 +161,7 @@ export const RightInspector: React.FC = () => {
                 </div>
               )}
               {!capabilities ? (
-                <div className="toggle-description">
-                  Connect a camera to see its controls.
-                </div>
+                <div className="toggle-description">Connect a camera to see its controls.</div>
               ) : (
                 PROPERTY_ORDER.map(({ id, label }) => {
                   const desc = capabilities.properties[id];
@@ -208,8 +209,7 @@ export const RightInspector: React.FC = () => {
               <SectionTitle>Manual Focus Nudge</SectionTitle>
               <div className="focus-nudge-row">
                 {([-3, -2, -1, 1, 2, 3] as const).map((step) => {
-                  const label =
-                    step < 0 ? '<'.repeat(Math.abs(step)) : '>'.repeat(step);
+                  const label = step < 0 ? '<'.repeat(Math.abs(step)) : '>'.repeat(step);
                   return (
                     <button
                       key={step}
@@ -245,7 +245,7 @@ export const RightInspector: React.FC = () => {
                   options={[
                     ...BUILTIN_LUTS,
                     ...(lutConfig.isCustomCube
-                      ? [['custom', lutConfig.customLabel ?? 'Custom .cube']] as const
+                      ? ([['custom', lutConfig.customLabel ?? 'Custom .cube']] as const)
                       : []),
                   ]}
                   onChange={(id) => {
@@ -321,9 +321,7 @@ export const RightInspector: React.FC = () => {
                   max={200}
                   step={5}
                   value={Math.round(lutConfig.crop * 100)}
-                  onChange={(e) =>
-                    void updateLutConfig({ crop: Number(e.target.value) / 100 })
-                  }
+                  onChange={(e) => void updateLutConfig({ crop: Number(e.target.value) / 100 })}
                 />
               </div>
             </div>
@@ -419,11 +417,7 @@ export const RightInspector: React.FC = () => {
               />
 
               <div className="property-field" style={{ marginTop: 10 }}>
-                <button
-                  type="button"
-                  className="button"
-                  onClick={() => setCleanOutputMode(true)}
-                >
+                <button type="button" className="button" onClick={() => setCleanOutputMode(true)}>
                   <Maximize2 size={13} />
                   <span>Enter Clean Output Mode (Esc to exit)</span>
                 </button>

@@ -182,7 +182,9 @@ export const LiveViewport: React.FC = () => {
                     </span>
                   </div>
                   <span className="stage-split-badge left">Original</span>
-                  <span className="stage-split-badge right">{activeLutSummary?.title ?? 'LUT'}</span>
+                  <span className="stage-split-badge right">
+                    {activeLutSummary?.title ?? 'LUT'}
+                  </span>
                 </>
               )}
             </>
@@ -198,11 +200,7 @@ export const LiveViewport: React.FC = () => {
           )}
 
           {!cleanOutputMode && connected && capabilities && !capabilities.manual_mode_active && (
-            <div
-              className="stage-mode-warning"
-              role="status"
-              onClick={(e) => e.stopPropagation()}
-            >
+            <div className="stage-mode-warning" role="status" onClick={(e) => e.stopPropagation()}>
               <strong>Manual Mode (M) Required</strong>
               <span>
                 Camera dial is set to {capabilities.exposure_mode}. Turn your camera&apos;s mode
@@ -211,7 +209,9 @@ export const LiveViewport: React.FC = () => {
             </div>
           )}
 
-          {!cleanOutputMode && showThirdsGrid && <div className="rule-of-thirds" aria-hidden="true" />}
+          {!cleanOutputMode && showThirdsGrid && (
+            <div className="rule-of-thirds" aria-hidden="true" />
+          )}
 
           {!cleanOutputMode && focusReticle && (
             <button

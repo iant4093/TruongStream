@@ -18,7 +18,6 @@ installAppShell({ appName: 'TruongStream', main: true });
 
 installBrowserPreviewMocksIfNeeded();
 
-
 async function start() {
   // settings.json, read once before the first paint. The look and output choices come over
   // once from the web view's storage, where versions before 1.0.69 kept them.

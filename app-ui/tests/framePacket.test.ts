@@ -14,11 +14,19 @@ function pack(meta: object, ...parts: number[][]): ArrayBuffer {
 describe('decodeFramePacket', () => {
   it('reads the meta and both JPEGs from a packed frame', async () => {
     const packet = decodeFramePacket(
-      pack({ gradedLen: 3, ungradedLen: 2, sequence: 9, capabilities: null }, [255, 216, 1], [255, 216]),
+      pack(
+        { gradedLen: 3, ungradedLen: 2, sequence: 9, capabilities: null },
+        [255, 216, 1],
+        [255, 216],
+      ),
     );
     expect(packet?.meta.sequence).toBe(9);
-    expect(new Uint8Array(await packet!.graded.arrayBuffer())).toEqual(new Uint8Array([255, 216, 1]));
-    expect(new Uint8Array(await packet!.ungraded!.arrayBuffer())).toEqual(new Uint8Array([255, 216]));
+    expect(new Uint8Array(await packet!.graded.arrayBuffer())).toEqual(
+      new Uint8Array([255, 216, 1]),
+    );
+    expect(new Uint8Array(await packet!.ungraded!.arrayBuffer())).toEqual(
+      new Uint8Array([255, 216]),
+    );
   });
 
   it('treats an empty reply as no new frame and leaves out a missing ungraded JPEG', () => {

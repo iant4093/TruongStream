@@ -72,12 +72,7 @@ export interface StreamStore {
   pollTelemetry: () => Promise<void>;
   setCameraProperty: (property: CameraPropertyId, rawValue: number) => Promise<void>;
   setShutterRuleAuto: (enabled: boolean) => Promise<void>;
-  triggerAutofocus: (
-    x?: number,
-    y?: number,
-    reticleX?: number,
-    reticleY?: number,
-  ) => Promise<void>;
+  triggerAutofocus: (x?: number, y?: number, reticleX?: number, reticleY?: number) => Promise<void>;
   resetToWholeAreaAf: () => Promise<void>;
   driveFocus: (step: number) => Promise<void>;
   updateLutConfig: (patch: Partial<LutUiConfig>) => Promise<void>;

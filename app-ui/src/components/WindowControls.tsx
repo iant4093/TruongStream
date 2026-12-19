@@ -75,18 +75,8 @@ export const WindowControls: React.FC<WindowControlsProps> = ({ variant }) => {
         >
           {isMaximized ? (
             <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-              <path
-                d="M1.5 3.5h5v5h-5z"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1"
-              />
-              <path
-                d="M3.5 3.5V1.5h5v5H6.5"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1"
-              />
+              <path d="M1.5 3.5h5v5h-5z" fill="none" stroke="currentColor" strokeWidth="1" />
+              <path d="M3.5 3.5V1.5h5v5H6.5" fill="none" stroke="currentColor" strokeWidth="1" />
             </svg>
           ) : (
             <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
@@ -155,12 +145,7 @@ export const WindowControls: React.FC<WindowControlsProps> = ({ variant }) => {
         onClick={run((w) => w.minimize())}
       >
         <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
-          <path
-            d="M1.5 4H6.5"
-            stroke="currentColor"
-            strokeWidth="1.25"
-            strokeLinecap="round"
-          />
+          <path d="M1.5 4H6.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
         </svg>
       </button>
 
