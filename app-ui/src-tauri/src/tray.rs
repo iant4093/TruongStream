@@ -90,7 +90,7 @@ pub fn setup_system_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_main_window(app),
-            "quit" => quit(app),
+            "quit" => crate::quit::ask_to_quit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {

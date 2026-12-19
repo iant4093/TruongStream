@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { create } from 'zustand';
+import { getSetting, setSetting } from '../lib/appSettings';
 import type {
   CameraCapabilities,
   CameraPropertyId,
@@ -96,49 +97,63 @@ const DEFAULT_LUT_CONFIG: LutUiConfig = {
   crop: 1.0,
 };
 
-const SETTINGS_KEY = 'truongstream.settings.v1';
-const CUSTOM_CUBE_KEY = 'truongstream.customCube.v1';
+// The look and output choices live in settings.json (`stream.settings`, appSettings.ts); the
+// custom .cube text, which can be megabytes, in data/custom-lut.cube (custom_lut.rs). Versions
+// before 1.0.69 kept both in the web view's storage: main.tsx brings the small part over once,
+// and the cube comes over the first time it's needed. The old copies are left alone.
+type Json = Parameters<typeof setSetting>[1];
+const SETTINGS_KEY = 'stream.settings';
+const LEGACY_CUBE_KEY = 'truongstream.customCube.v1';
 
 interface SavedSettings {
   lut: LutUiConfig;
   system: SystemConfig;
 }
 
-function readSavedSettings(): SavedSettings | null {
+async function loadCustomCube(): Promise<string | null> {
+  const cube = await invoke<string | null>('load_custom_lut').catch(() => null);
+  if (cube) return cube;
+  let legacy: string | null = null;
   try {
-    const raw = window.localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<SavedSettings>;
-    if (!parsed.lut || !parsed.system) return null;
-    const lut = { ...DEFAULT_LUT_CONFIG, ...parsed.lut };
-    if (lut.isCustomCube) {
-      const cube = window.localStorage.getItem(CUSTOM_CUBE_KEY);
-      if (cube) {
-        lut.presetOrCube = cube;
-      } else {
-        Object.assign(lut, { presetOrCube: 'neutral', isCustomCube: false, customLabel: null });
-      }
-    }
-    return { lut, system: parsed.system };
+    legacy = window.localStorage.getItem(LEGACY_CUBE_KEY);
   } catch {
-    return null;
+    legacy = null;
   }
+  if (legacy) {
+    // Moved once; if the folder can't be written, the old copy is used again next start.
+    await invoke('save_custom_lut', { cube: legacy }).catch(() => {});
+  }
+  return legacy;
+}
+
+async function loadSettings(): Promise<SavedSettings | null> {
+  const stored = getSetting<Json>(SETTINGS_KEY, null) as unknown as Partial<SavedSettings> | null;
+  if (!stored?.lut || !stored.system) return null;
+  const lut = { ...DEFAULT_LUT_CONFIG, ...stored.lut };
+  if (lut.isCustomCube) {
+    const cube = await loadCustomCube();
+    if (cube) {
+      lut.presetOrCube = cube;
+    } else {
+      Object.assign(lut, { presetOrCube: 'neutral', isCustomCube: false, customLabel: null });
+    }
+  }
+  return { lut, system: stored.system };
 }
 
 function saveSettings(lut: LutUiConfig, system: SystemConfig, cubeChanged = false): void {
-  try {
-    if (cubeChanged && lut.isCustomCube) {
-      window.localStorage.setItem(CUSTOM_CUBE_KEY, lut.presetOrCube);
-    }
-    // The custom cube text is stored once on its own, so slider moves only rewrite this small entry.
-    const small: SavedSettings = {
-      lut: lut.isCustomCube ? { ...lut, presetOrCube: '' } : lut,
-      system,
-    };
-    window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(small));
-  } catch {
-    // Storage full or unavailable: settings just won't survive a restart.
+  if (cubeChanged && lut.isCustomCube) {
+    invoke('save_custom_lut', { cube: lut.presetOrCube }).catch(() => {
+      // Folder unwritable: the LUT just won't survive a restart.
+    });
   }
+  // The custom cube text is stored on its own, so slider moves only rewrite this small entry
+  // (saved a quarter second after the last move).
+  const small: SavedSettings = {
+    lut: lut.isCustomCube ? { ...lut, presetOrCube: '' } : lut,
+    system,
+  };
+  setSetting(SETTINGS_KEY, small as unknown as Json);
 }
 
 function findShutterForFps(caps: CameraCapabilities | null, fpsCap: number): number | null {
@@ -442,7 +457,7 @@ export const useStreamStore = create<StreamStore>((set, get) => ({
   },
 
   restoreSavedSettings: async () => {
-    const saved = readSavedSettings();
+    const saved = await loadSettings().catch(() => null);
     if (!saved) return;
     try {
       const system = await invoke<SystemConfig>('set_system_config', {

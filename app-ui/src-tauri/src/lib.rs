@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -6,7 +7,7 @@ use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, RunEvent, State};
 use tauri_plugin_updater::UpdaterExt;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 use truongstream_core::drivers::{
     discover_usb_cameras, open_usb_driver, CameraBrand, CameraCapabilities, CameraPropertyId,
     CameraSessionWorker, DiscoveredCamera, FramePixelFormat, LiveViewFrame,
@@ -18,9 +19,16 @@ use truongstream_core::ring_buffer::MailboxRingBuffer;
 
 mod about;
 mod auto_update;
+mod custom_lut;
+// Shared modules from the template: each app uses only some of their helpers.
+#[allow(dead_code)]
+pub mod data_home;
+mod error_log;
 mod mjpeg_output;
 mod post_update;
-mod theme;
+#[allow(dead_code)]
+mod quit;
+mod settings_file;
 mod tray;
 mod tray_popover;
 use mjpeg_output::{FullFrameEncoder, JpegOutput};
@@ -885,7 +893,7 @@ fn show_main_window_cmd(app: tauri::AppHandle) {
 
 #[tauri::command]
 fn quit_app_cmd(app: tauri::AppHandle) {
-    tray::quit(&app);
+    quit::ask_to_quit(&app);
 }
 
 #[tauri::command]
@@ -1109,6 +1117,21 @@ async fn stream_busy_reason(app: tauri::AppHandle) -> Option<String> {
         && !state.sensor_sleeping.load(Ordering::Relaxed)
         && state.worker_streaming();
     live.then(|| "The camera's live view is open".into())
+}
+
+/// What quitting would stop, for the "Quit anyway?" question: an app using the virtual camera
+/// or the OBS feed, or an update being installed. An open live view on its own doesn't count.
+fn quit_busy_reason(app: &tauri::AppHandle) -> Option<String> {
+    if UPDATE_INSTALLING.load(Ordering::SeqCst) {
+        return Some("An update is being installed".into());
+    }
+    let state = app.try_state::<Arc<AppState>>()?;
+    state.virtual_cam.poll_consumers();
+    match state.consumer_count() {
+        0 => None,
+        1 => Some("An app is using the camera".into()),
+        n => Some(format!("{n} apps are using the camera")),
+    }
 }
 
 fn window_hidden(handle: &tauri::AppHandle) -> bool {
@@ -1357,12 +1380,24 @@ pub(crate) const WINDOW_STATE: tauri_plugin_window_state::StateFlags =
         .union(tauri_plugin_window_state::StateFlags::FULLSCREEN);
 
 pub fn run() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    // TruongStream's own folder: settings.json, data/, cache/ and logs/errors.log (errors only).
+    let home = data_home::Home::for_app("TruongStream");
+    let error_log = error_log::ErrorLog::open(home.logs());
+    {
+        use tracing_subscriber::layer::SubscriberExt;
+        use tracing_subscriber::util::SubscriberInitExt;
+        use tracing_subscriber::Layer;
+        tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer().with_filter(
+                    tracing_subscriber::EnvFilter::try_from_default_env()
+                        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+                ),
+            )
+            .with(error_log::layer(Arc::clone(&error_log)))
+            .init();
+    }
+    error_log::install_panic_hook(Arc::clone(&error_log));
 
     let app = tauri::Builder::default()
         // Must be the first plugin: a second launch focuses the open window and exits before it
@@ -1378,7 +1413,48 @@ pub fn run() {
                 .with_filter(|label| label == "main")
                 .build(),
         )
-        .setup(|app| {
+        .setup(move |app| {
+            // The one-time move to the TruongStream folder, before anything reads its files.
+            // Earlier versions kept the automatic-update choice in Tauri's local identifier
+            // folder; the theme and last version are read from their old files by
+            // settings_file.rs and about.rs, and the look and output choices come over from the
+            // web view's storage in the window (main.tsx).
+            let old_local = app.path().app_local_data_dir().ok();
+            let mut items = Vec::new();
+            if let Some(old) = &old_local {
+                items.push(data_home::Item::copy(
+                    "auto_update",
+                    old.join("auto_update.json"),
+                    "data/auto_update.json",
+                ));
+            }
+            let outcome = data_home::migrate(&home, &items);
+            if let Err(err) = home.ensure_dirs() {
+                error!(error = %err, "could not create the TruongStream folder");
+            }
+            data_home::prune_backups(&home);
+            if let Some(err) = &outcome.error {
+                error_log.write("data_home", err);
+            }
+            let settings = settings_file::Settings::load(home.settings_file());
+            settings_file::import_theme_txt(&settings, app.handle());
+            app.manage(settings);
+            app.manage(Arc::clone(&error_log));
+            app.manage(data_home::DataFolder(home.root.clone()));
+            app.manage(Arc::new(
+                quit::QuitGuard::new(tray::quit)
+                    .busy_when(|app| async move { quit_busy_reason(&app) }),
+            ));
+            #[cfg(target_os = "macos")]
+            if let Err(err) = quit::install_mac_menu(app.handle()) {
+                warn!(error = %err, "could not add the Quit menu item");
+            }
+            let auto_update_dir = if old_local.is_some() {
+                outcome.path("auto_update").parent().map(Path::to_path_buf)
+            } else {
+                None
+            };
+
             // The window starts hidden (tauri.conf.json) and is shown below, so an automatic
             // update that ran while TruongStream sat in the tray can leave it there.
             let relaunch = post_update::take(app.handle());
@@ -1415,11 +1491,8 @@ pub fn run() {
                     }
                 }
             }
-            let auto_updater = auto_update::AutoUpdater::load(
-                &app.path()
-                    .app_local_data_dir()
-                    .unwrap_or_else(|_| std::env::temp_dir().join("TruongStream")),
-            );
+            let auto_updater =
+                auto_update::AutoUpdater::load(&auto_update_dir.unwrap_or_else(|| home.data()));
             app.manage(Arc::clone(&auto_updater));
             auto_update::start(
                 app.handle(),
@@ -1473,8 +1546,15 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            theme::get_theme,
-            theme::set_theme,
+            settings_file::get_theme,
+            settings_file::set_theme,
+            settings_file::settings_all,
+            settings_file::settings_set,
+            error_log::log_error,
+            error_log::recent_errors,
+            quit::request_quit,
+            custom_lut::load_custom_lut,
+            custom_lut::save_custom_lut,
             about::about_info,
             about::open_data_folder,
             about::open_release_notes,

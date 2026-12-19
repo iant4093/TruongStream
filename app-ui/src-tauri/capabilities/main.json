@@ -46,6 +46,13 @@
     "allow-set-theme",
     "allow-about-info",
     "allow-open-data-folder",
+    "allow-load-custom-lut",
+    "allow-save-custom-lut",
+    "allow-settings-all",
+    "allow-settings-set",
+    "allow-log-error",
+    "allow-recent-errors",
+    "allow-request-quit",
     "allow-open-release-notes",
     "allow-take-version-change"
   ]

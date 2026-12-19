@@ -10,6 +10,8 @@ description = "Tauri v2 desktop application backend for TruongStream"
 [lib]
 name = "truongstream_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+# The shared modules show their wiring as examples in their docs; they aren't doctests.
+doctest = false
 
 [build-dependencies]
 tauri-build.workspace = true
