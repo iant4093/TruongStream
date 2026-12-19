@@ -5,7 +5,11 @@ import { installBrowserPreviewMocksIfNeeded } from './dev/mockTauri';
 import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import './styles/tokens.css';
+import './styles/motion.css';
+import { installMotion } from './lib/motion';
 import './blockPrint';
+
+installMotion();
 
 installBrowserPreviewMocksIfNeeded();
 
