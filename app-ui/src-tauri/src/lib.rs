@@ -19,6 +19,7 @@ use truongstream_core::ring_buffer::MailboxRingBuffer;
 mod auto_update;
 mod mjpeg_output;
 mod post_update;
+mod theme;
 mod tray;
 mod tray_popover;
 use mjpeg_output::{FullFrameEncoder, JpegOutput};
@@ -1471,6 +1472,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            theme::get_theme,
+            theme::set_theme,
             list_cameras,
             connect_camera,
             disconnect_camera,

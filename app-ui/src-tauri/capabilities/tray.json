@@ -12,6 +12,7 @@
     "allow-start-stream",
     "allow-stop-stream",
     "allow-show-main-window-cmd",
-    "allow-quit-app-cmd"
+    "allow-quit-app-cmd",
+    "allow-get-theme"
   ]
 }

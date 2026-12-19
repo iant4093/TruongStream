@@ -1,4 +1,6 @@
 const APP_COMMANDS: &[&str] = &[
+    "get_theme",
+    "set_theme",
     "list_cameras",
     "connect_camera",
     "disconnect_camera",
