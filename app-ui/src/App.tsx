@@ -8,6 +8,7 @@ import { TopBar } from './components/TopBar';
 import { UpdateNotice } from './components/UpdateNotice';
 import { availableUpdate, checkForUpdate } from './services/updates';
 import { useStreamStore } from './state/useStreamStore';
+import { WhatsNewNotice } from './components/WhatsNewNotice';
 
 export const App: React.FC = () => {
   const refreshCameras = useStreamStore((s) => s.refreshCameras);
@@ -265,6 +266,7 @@ export const App: React.FC = () => {
           onClose={() => setContextMenu(null)}
         />
       )}
+      <WhatsNewNotice appName="TruongStream" />
       <UpdateNotice
         appName="TruongStream"
         hidden={cleanOutputMode || inspectorTab === 'system'}

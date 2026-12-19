@@ -5,9 +5,11 @@ import { TrayApp } from './TrayApp';
 import '../styles/tokens.css';
 import '../styles/motion.css';
 import { installMotion } from '../lib/motion';
+import { installAppShell } from '../lib/appShell';
 import '../blockPrint';
 
 installMotion();
+installAppShell({ appName: 'TruongStream' });
 
 // The popover has no use for the web view's Reload / Inspect menu.
 document.addEventListener('contextmenu', (event) => event.preventDefault());

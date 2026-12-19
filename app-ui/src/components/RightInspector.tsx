@@ -21,6 +21,7 @@ import { Dropdown } from './Dropdown';
 import { isWindowsPlatform } from './WindowControls';
 import { Badge, SectionTitle, SegmentedControl, ToggleRow } from './ui';
 import { ThemePicker } from '../theme/ThemePicker';
+import { AboutCard } from './AboutCard';
 
 const PROPERTY_ORDER: ReadonlyArray<{ id: CameraPropertyId; label: string }> = [
   { id: 'shutter_speed', label: 'Shutter Speed' },
@@ -625,6 +626,11 @@ export const RightInspector: React.FC = () => {
                   </div>
                 )}
               </div>
+            </div>
+
+            <div className="inspector-section">
+              <SectionTitle>About</SectionTitle>
+              <AboutCard />
             </div>
           </>
         )}

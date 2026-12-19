@@ -16,6 +16,7 @@ use truongstream_core::lut::{
 };
 use truongstream_core::ring_buffer::MailboxRingBuffer;
 
+mod about;
 mod auto_update;
 mod mjpeg_output;
 mod post_update;
@@ -1474,6 +1475,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             theme::get_theme,
             theme::set_theme,
+            about::about_info,
+            about::open_data_folder,
+            about::open_release_notes,
+            about::take_version_change,
             list_cameras,
             connect_camera,
             disconnect_camera,
