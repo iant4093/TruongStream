@@ -10,18 +10,21 @@ await p.click('Connect', { css: 'button', ...opt }); await sleep(2000);
 await p.click('Start Live View', { css: 'button', ...opt }); await sleep(3000);
 await p.shot('camera'); await p.outline('camera');
 await p.click('Color & LUT', { css: 'button,[role=tab]', ...opt }); await sleep(800); await p.outline('color');
-await p.click('Active LUT', { css: 'button,[role=combobox]', ...opt }); await sleep(600); await p.outline('lut-list');
+await p.click('Built-in LUT preset', { css: 'button', ...opt }); await sleep(600); await p.outline('lut-list');
 await p.click('Cinematic Teal & Orange', { css: '[role=option],button', ...opt }); await sleep(2500);
 await p.shot('lut');
 await p.click('LUT Split', { css: 'button', ...opt }); await sleep(2500); await p.shot('split');
 await p.click('LUT Split', { css: 'button', ...opt });
 await p.click('Camera', { css: 'button,[role=tab]', ...opt }); await sleep(800);
-const pt = await p.find('css=.stage-canvas-wrap, .stage-frame, .live-viewport, canvas, .stage img, .viewport img');
+const pt = await p.find('css=.stage-frame-box');
 console.log('stage', JSON.stringify(pt));
-if (pt) { for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: pt.x, y: pt.y - 60, button: 'left', clickCount: 1 }); }
-await sleep(500); await p.shot('focus'); await p.outline('focus');
+if (pt) { for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: pt.x, y: pt.y - 50, button: 'left', clickCount: 1 }); }
+await p.shot('focus'); await p.outline('focus');
 if (pt) for (const type of ['mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: pt.x + 40, y: pt.y - 20, button: 'right', clickCount: 1 });
 await sleep(900); await p.shot('menu'); await p.outline('menu');
 await p.key('Escape', 'Escape', 27);
-await p.click('System', { css: 'button,[role=tab]', ...opt }); await sleep(800); await p.shot('system'); await p.outline('system');
+await p.click('System', { css: 'button,[role=tab]', ...opt }); await sleep(800); await p.outline('system');
+await p.click('4K UHD', { css: 'button', ...opt }); await sleep(600);
+await p.click('css=.right-inspector .dropdown-trigger, .inspector .dropdown-trigger, aside .dropdown-trigger', opt); await sleep(600); await p.outline('hdmi-list');
+await p.click('Cam Link 4K', { css: '[role=option]', ...opt }); await sleep(2500); await p.shot('system');
 process.exit(0);
