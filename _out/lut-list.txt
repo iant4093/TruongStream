@@ -24,6 +24,16 @@ Mirror Horizontal
 Flip Vertical
 Digital Crop
 1.00x
+Neutral (Bypass)
+Rec.709 Crisp
+Cinematic Teal & Orange
+Warm Kodak 2383
+Fujifilm Eterna Cinema
+Classic Chrome Documentary
+S-Cinetone Natural Skin
+Golden Hour Amber
+Silver Bleach Bypass
+Monochrome Acros
 -----
 BUTTON | Canon EOS R7 (480 Mbps) | Connected camera | button dropdown-trigger
 BUTTON |  | Refresh USB cameras | icon-button

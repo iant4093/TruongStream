@@ -5,6 +5,7 @@ Disconnect
 Virtual Cam: 1 Active
 Stop Live View
 AF Trigger
+Whole Area AF
 One-Shot
 AF-C
 Thirds Grid
@@ -44,8 +45,8 @@ Focus Mode
 One-Shot AF
 One-Shot AF
 AF Area
-Whole Area AF
-Whole Area AF
+1-Point AF
+1-Point AF
 MANUAL FOCUS NUDGE
 <<<
 <<
@@ -62,8 +63,10 @@ BUTTON |  | Minimize window | win-control-btn
 BUTTON |  | Maximize window | win-control-btn
 BUTTON |  | Close window | win-control-btn is-win-close
 DIV |  | Live View canvas (click to autofocus) | stage-frame-box
+BUTTON |  | Unlock focus point and return to Whole Area AF | focus-reticle
 BUTTON | Stop Live View |  | button 
 BUTTON | AF Trigger |  | button
+BUTTON | Whole Area AF |  | button is-active
 BUTTON | One-Shot |  | button
 BUTTON | AF-C |  | button
 BUTTON | Thirds Grid |  | button 
@@ -78,7 +81,7 @@ BUTTON | 0.0 EV | Exposure Comp (EV) | button dropdown-trigger
 BUTTON | Kelvin | White Balance | button dropdown-trigger
 BUTTON | 5600K | Color Temp (K) | button dropdown-trigger
 BUTTON | One-Shot AF | Focus Mode | button dropdown-trigger
-BUTTON | Whole Area AF | AF Area | button dropdown-trigger
+BUTTON | 1-Point AF | AF Area | button dropdown-trigger
 BUTTON | <<< | Focus near (-3) | button
 BUTTON | << | Focus near (-2) | button
 BUTTON | < | Focus near (-1) | button

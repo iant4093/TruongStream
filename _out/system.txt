@@ -5,6 +5,7 @@ Disconnect
 Virtual Cam: 1 Active
 Stop Live View
 AF Trigger
+Whole Area AF
 One-Shot
 AF-C
 Thirds Grid
@@ -40,7 +41,7 @@ USB Bulk Transfer
 GPU LUT + NV12
 3.1 ms
 Mailbox Frames
-2118 in / 0 dropped
+1705 in / 0 dropped
 THEME
 Default
 Graphite
@@ -68,8 +69,10 @@ BUTTON |  | Minimize window | win-control-btn
 BUTTON |  | Maximize window | win-control-btn
 BUTTON |  | Close window | win-control-btn is-win-close
 DIV |  | Live View canvas (click to autofocus) | stage-frame-box
+BUTTON |  | Unlock focus point and return to Whole Area AF | focus-reticle
 BUTTON | Stop Live View |  | button 
 BUTTON | AF Trigger |  | button
+BUTTON | Whole Area AF |  | button is-active
 BUTTON | One-Shot |  | button
 BUTTON | AF-C |  | button
 BUTTON | Thirds Grid |  | button 
