@@ -1,0 +1,90 @@
+TruongStream
+Canon EOS R7 (480 Mbps)
+Disconnect
+1920×1080 · 59.9 fps · 28.4 ms
+Virtual Cam: 1 Active
+Stop Live View
+AF Trigger
+Whole Area AF
+One-Shot
+AF-C
+Thirds Grid
+LUT Split
+Camera
+Color & LUT
+System
+HARDWARE BODY & LENS
+Body
+Canon EOS R7
+Lens
+RF-S 18-150mm F3.5-6.3 IS STM
+Mode
+M (Manual)
+Battery
+88%
+EXPOSURE & WHITE BALANCE
+Shutter Speed
+1/125
+1/125
+Aperture
+f/3.5
+f/3.5
+ISO Sensitivity
+ISO 800
+ISO 800
+Exposure Comp (EV)
+0.0 EV
+0.0 EV
+White Balance
+Kelvin
+Kelvin
+Color Temp (K)
+5600K
+5600K
+Focus Mode
+One-Shot AF
+One-Shot AF
+AF Area
+1-Point AF
+1-Point AF
+MANUAL FOCUS NUDGE
+<<<
+<<
+<
+>
+>>
+>>>
+-----
+BUTTON | Canon EOS R7 (480 Mbps) | Connected camera | button dropdown-trigger
+BUTTON |  | Refresh USB cameras | icon-button
+BUTTON | Disconnect |  | button
+BUTTON | Virtual Cam: 1 Active |  | button is-active
+BUTTON |  | Minimize window | win-control-btn
+BUTTON |  | Maximize window | win-control-btn
+BUTTON |  | Close window | win-control-btn is-win-close
+DIV |  | Live View canvas (click to autofocus) | stage-frame-box
+BUTTON |  | Unlock focus point and return to Whole Area AF | focus-reticle
+BUTTON | Stop Live View |  | button 
+BUTTON | AF Trigger |  | button
+BUTTON | Whole Area AF |  | button is-active
+BUTTON | One-Shot |  | button
+BUTTON | AF-C |  | button
+BUTTON | Thirds Grid |  | button 
+BUTTON | LUT Split |  | button 
+BUTTON | Camera |  | button
+BUTTON | Color & LUT |  | button
+BUTTON | System |  | button
+BUTTON | 1/125 | Shutter Speed | button dropdown-trigger
+BUTTON | f/3.5 | Aperture | button dropdown-trigger
+BUTTON | ISO 800 | ISO Sensitivity | button dropdown-trigger
+BUTTON | 0.0 EV | Exposure Comp (EV) | button dropdown-trigger
+BUTTON | Kelvin | White Balance | button dropdown-trigger
+BUTTON | 5600K | Color Temp (K) | button dropdown-trigger
+BUTTON | One-Shot AF | Focus Mode | button dropdown-trigger
+BUTTON | 1-Point AF | AF Area | button dropdown-trigger
+BUTTON | <<< | Focus near (-3) | button
+BUTTON | << | Focus near (-2) | button
+BUTTON | < | Focus near (-1) | button
+BUTTON | > | Focus far (+1) | button
+BUTTON | >> | Focus far (+2) | button
+BUTTON | >>> | Focus far (+3) | button

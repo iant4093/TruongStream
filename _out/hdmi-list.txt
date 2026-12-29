@@ -1,0 +1,108 @@
+TruongStream
+Canon EOS R7 (480 Mbps)
+Disconnect
+3840×2160 · 59.9 fps · 28.4 ms
+Virtual Cam: 1 Active
+Stop Live View
+AF Trigger
+Whole Area AF
+One-Shot
+AF-C
+Thirds Grid
+LUT Split
+Camera
+Color & LUT
+System
+VIRTUAL CAMERA OUTPUT
+Output Resolution
+Native
+1080p
+4K UHD
+GPU-upscaled 4K 16:9 from 960×640 USB EVF feed (native 4K requires HDMI)
+Video Input Source (Uncompressed HDMI)
+USB PTP Live View (Built-in)
+Pair an HDMI capture card for uncompressed 1080p/4K video while USB PTP controls dials & AF.
+FPS Cap
+30 FPS
+60 FPS
+Auto-Sleep Sensor Protection
+Pauses the camera when nothing is watching
+Enter Clean Output Mode (Esc to exit)
+Local MJPEG Stream (OBS / Browser Source)
+Copy
+Virtual camera is on
+PIPELINE DIAGNOSTICS
+Camera Video Feed
+960×640 MJPEG
+Virtual Sink
+Windows virtual camera
+USB Bulk Transfer
+11.2 ms
+GPU LUT + NV12
+3.1 ms
+Mailbox Frames
+1850 in / 0 dropped
+THEME
+Default
+Graphite
+Nord
+Midnight
+Ocean
+Forest
+Mocha
+Plum
+Rosé
+Solar
+UPDATES
+TruongStream v1.0.0
+GitHub Releases
+Check for Updates
+Install updates automatically
+Installs while you're away and TruongStream is idle.
+ABOUT
+USB PTP Live View (Built-in)
+Cam Link 4K (HDMI 2160p)
+-----
+BUTTON | Canon EOS R7 (480 Mbps) | Connected camera | button dropdown-trigger
+BUTTON |  | Refresh USB cameras | icon-button
+BUTTON | Disconnect |  | button
+BUTTON | Virtual Cam: 1 Active |  | button is-active
+BUTTON |  | Minimize window | win-control-btn
+BUTTON |  | Maximize window | win-control-btn
+BUTTON |  | Close window | win-control-btn is-win-close
+DIV |  | Live View canvas (click to autofocus) | stage-frame-box
+BUTTON |  | Unlock focus point and return to Whole Area AF | focus-reticle
+BUTTON | Stop Live View |  | button 
+BUTTON | AF Trigger |  | button
+BUTTON | Whole Area AF |  | button is-active
+BUTTON | One-Shot |  | button
+BUTTON | AF-C |  | button
+BUTTON | Thirds Grid |  | button 
+BUTTON | LUT Split |  | button 
+BUTTON | Camera |  | button
+BUTTON | Color & LUT |  | button
+BUTTON | System |  | button
+BUTTON | Native |  | button
+BUTTON | 1080p |  | button
+BUTTON | 4K UHD |  | button
+BUTTON | USB PTP Live View (Built-in) | Hybrid HDMI Video Input | button dropdown-trigger
+BUTTON | 30 FPS |  | button
+BUTTON | 60 FPS |  | button
+INPUT |  |  | toggle-switch
+BUTTON | Enter Clean Output Mode (Esc to exit) |  | button
+INPUT |  | Local MJPEG stream URL | input-readonly tabular-mono
+BUTTON | Copy | Copy stream URL | button
+BUTTON | Virtual camera is on |  | button
+BUTTON | Default |  | theme-swatch is-selected
+BUTTON | Graphite |  | theme-swatch
+BUTTON | Nord |  | theme-swatch
+BUTTON | Midnight |  | theme-swatch
+BUTTON | Ocean |  | theme-swatch
+BUTTON | Forest |  | theme-swatch
+BUTTON | Mocha |  | theme-swatch
+BUTTON | Plum |  | theme-swatch
+BUTTON | Rosé |  | theme-swatch
+BUTTON | Solar |  | theme-swatch
+BUTTON | GitHub Releases |  | button
+BUTTON | Check for Updates |  | button button-primary
+INPUT |  |  | toggle-switch
