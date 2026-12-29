@@ -347,7 +347,7 @@ export function installBrowserPreviewMocksIfNeeded(): void {
           virtualCam: {
             active: streaming,
             device_name: 'TruongStream Virtual Camera',
-            backend: 'Windows virtual camera',
+            backend: 'CoreMediaIO (CMIOExtension)',
             consumer_count: streaming ? 1 : 0,
             output_width: targetWidth,
             output_height: targetHeight,
