@@ -25,6 +25,6 @@ await sleep(900); await p.shot('menu'); await p.outline('menu');
 await p.key('Escape', 'Escape', 27);
 await p.click('System', { css: 'button,[role=tab]', ...opt }); await sleep(800); await p.outline('system');
 await p.click('4K UHD', { css: 'button', ...opt }); await sleep(600);
-await p.click('css=.right-inspector .dropdown-trigger, .inspector .dropdown-trigger, aside .dropdown-trigger', opt); await sleep(600); await p.outline('hdmi-list');
+await p.click('Hybrid HDMI Video Input', { css: 'button', ...opt }); await sleep(600); await p.outline('hdmi-list');
 await p.click('Cam Link 4K', { css: '[role=option]', ...opt }); await sleep(2500); await p.shot('system');
 process.exit(0);
