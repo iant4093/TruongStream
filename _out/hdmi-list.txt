@@ -35,13 +35,13 @@ PIPELINE DIAGNOSTICS
 Camera Video Feed
 960×640 MJPEG
 Virtual Sink
-CoreMediaIO (CMIOExtension)
+Windows virtual camera
 USB Bulk Transfer
 11.2 ms
 GPU LUT + NV12
 3.1 ms
 Mailbox Frames
-1851 in / 0 dropped
+1850 in / 0 dropped
 THEME
 Default
 Graphite
