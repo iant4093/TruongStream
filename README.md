@@ -20,16 +20,16 @@ TruongStream shows your camera's live view, lets you change exposure, white bala
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/camera-controls.jpg" alt="Camera controls: shutter, aperture, ISO, white balance, focus"><p align="center"><sub><b>Camera Controls</b></sub></p></td>
-    <td width="50%"><img src="docs/screenshots/lut-grading.jpg" alt="Color and LUT presets"><p align="center"><sub><b>Color and LUTs</b></sub></p></td>
+    <td width="50%"><img src="docs/screenshots/1-camera-controls.webp" alt="Camera controls: shutter, aperture, ISO, white balance, focus"><p align="center"><sub><b>Camera Controls</b></sub></p></td>
+    <td width="50%"><img src="docs/screenshots/2-color.webp" alt="Color and LUT presets"><p align="center"><sub><b>Color and LUTs</b></sub></p></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/lut-split-wipe.jpg" alt="Before and after split view"><p align="center"><sub><b>Before / After</b></sub></p></td>
-    <td width="50%"><img src="docs/screenshots/touch-autofocus.jpg" alt="Tap to focus on the live view"><p align="center"><sub><b>Tap to Focus</b></sub></p></td>
+    <td width="50%"><img src="docs/screenshots/3-before-after.webp" alt="Before and after split view"><p align="center"><sub><b>Before / After</b></sub></p></td>
+    <td width="50%"><img src="docs/screenshots/4-tap-to-focus.webp" alt="Tap to focus on the live view"><p align="center"><sub><b>Tap to Focus</b></sub></p></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/system-hdmi.jpg" alt="HDMI input, output resolution and virtual camera"><p align="center"><sub><b>HDMI and Output</b></sub></p></td>
-    <td width="50%"><img src="docs/screenshots/context-menu.jpg" alt="Right-click menu over the live view"><p align="center"><sub><b>Quick Menu</b></sub></p></td>
+    <td width="50%"><img src="docs/screenshots/5-hdmi-output.webp" alt="HDMI input, output resolution and virtual camera"><p align="center"><sub><b>HDMI and Output</b></sub></p></td>
+    <td width="50%"><img src="docs/screenshots/6-quick-menu.webp" alt="Right-click menu over the live view"><p align="center"><sub><b>Quick Menu</b></sub></p></td>
   </tr>
 </table>
 
