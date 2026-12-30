@@ -4,8 +4,10 @@ import { Check, Copy, Pause, Play } from 'lucide-react';
 import { MiniActions, MiniRow, MiniView, useMiniViewVisibility, type MiniTone } from './MiniView';
 
 interface TrayStatusInfo {
-  camera: string;
-  viewers: string;
+  /** The connected camera's name. */
+  camera: string | null;
+  /** How many apps use the camera or the feed. */
+  viewers: number;
   connected: boolean;
   streaming: boolean;
   sleeping: boolean;
@@ -113,9 +115,11 @@ export const TrayApp: React.FC = () => {
       }
     >
       <MiniRow label="Camera">{info?.camera ?? 'No camera'}</MiniRow>
-      <MiniRow label="In use">{info?.viewers ?? 'Nothing is using the camera'}</MiniRow>
+      <MiniRow label="In use by">
+        {info?.viewers ? `${info.viewers} ${info.viewers === 1 ? 'app' : 'apps'}` : 'Nothing'}
+      </MiniRow>
       <MiniRow label="Frame rate">
-        {info?.streaming && !info.sleeping ? `${info.fps.toFixed(1)} fps` : 'Not streaming'}
+        {info?.streaming && !info.sleeping ? `${info.fps.toFixed(1)} fps` : '—'}
       </MiniRow>
       <MiniRow label="Look">{info?.lut || 'None'}</MiniRow>
       <MiniRow label="Feed">{info?.stream_url ?? 'Starting'}</MiniRow>
