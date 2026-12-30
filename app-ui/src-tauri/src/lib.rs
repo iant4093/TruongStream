@@ -396,16 +396,20 @@ impl AppState {
     }
 
     /// What the tray menu shows: the camera and how many apps are using its picture.
+    /// The connected camera's name.
+    fn camera_name(worker: &CameraSessionWorker) -> String {
+        let caps = worker.capabilities();
+        match caps.camera_model.trim() {
+            "" => String::from("Camera"),
+            name => name.to_string(),
+        }
+    }
+
     fn tray_status_lines(&self) -> (String, String) {
         let camera = match self.session.lock().as_ref() {
             None => String::from("No camera"),
             Some(worker) => {
-                let caps = worker.capabilities();
-                let name = if caps.camera_model.trim().is_empty() {
-                    String::from("Camera")
-                } else {
-                    caps.camera_model.trim().to_string()
-                };
+                let name = Self::camera_name(worker);
                 if self.sensor_sleeping.load(Ordering::Relaxed) {
                     format!("{name}: sleeping")
                 } else if worker.is_streaming() {
@@ -859,8 +863,8 @@ fn get_telemetry(state: State<'_, Arc<AppState>>) -> PipelineTelemetry {
 /// What the menu bar / tray mini view shows.
 #[derive(Serialize)]
 struct TrayStatusInfo {
-    camera: String,
-    viewers: String,
+    camera: Option<String>,
+    viewers: u32,
     connected: bool,
     streaming: bool,
     sleeping: bool,
@@ -872,15 +876,15 @@ struct TrayStatusInfo {
 
 #[tauri::command(async)]
 fn get_tray_status(state: State<'_, Arc<AppState>>) -> TrayStatusInfo {
-    let (camera, viewers) = state.tray_status_lines();
     let session_guard = state.session.lock();
+    let camera = session_guard.as_ref().map(AppState::camera_name);
     let connected = session_guard.is_some();
     let streaming = session_guard.as_ref().is_some_and(|w| w.is_streaming());
     let stream_error = session_guard.as_ref().and_then(|w| w.stream_error());
     drop(session_guard);
     TrayStatusInfo {
         camera,
-        viewers,
+        viewers: state.consumer_count(),
         connected,
         streaming,
         sleeping: state.sensor_sleeping.load(Ordering::Relaxed),
